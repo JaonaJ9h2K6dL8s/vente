@@ -20,7 +20,7 @@ import {
     Link,
 } from '@mui/material';
 import { useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -33,6 +33,73 @@ export default function LoginPage() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [loading, setLoading] = useState(false);
+  const autoLoginAttempted = useRef(false);
+
+  const performLogin = async (loginUsername: string, loginPassword: string): Promise<boolean> => {
+    const getErrorMessage = (err: unknown) => {
+      if (err instanceof Error) return err.message;
+      if (typeof err === 'string') return err;
+      return 'Erreur inconnue';
+    };
+
+    if (window.electron && window.electron.auth) {
+      try {
+        const user = await window.electron.auth.login({ username: loginUsername, password: loginPassword });
+        login(user);
+        router.push('/dashboard');
+        return true;
+      } catch (err: unknown) {
+        console.error('IPC Login Error', err);
+        const rawMessage = getErrorMessage(err);
+        const errorMessage = rawMessage.includes('Error invoking remote method')
+          ? rawMessage.split('Error: ')[1] || 'Erreur inconnue'
+          : rawMessage || 'Erreur de connexion IPC';
+        if (errorMessage.includes('Identifiants') || errorMessage.includes('Mot de passe')) {
+          return false;
+        }
+      }
+    }
+
+    const res = await fetch('/api/auth', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: loginUsername, password: loginPassword }),
+    });
+    const data = await res.json();
+
+    if (!res.ok) {
+      return false;
+    }
+
+    login(data.user);
+    router.push('/dashboard');
+    return true;
+  };
+
+  // Connexion automatique avec le compte par défaut (admin / admin123)
+  useEffect(() => {
+    if (autoLoginAttempted.current) return;
+    autoLoginAttempted.current = true;
+    if (typeof window !== 'undefined' && sessionStorage.getItem('vel-skip-autologin') === '1') {
+      sessionStorage.removeItem('vel-skip-autologin');
+      return;
+    }
+    (async () => {
+      setError('');
+      setLoading(true);
+      try {
+        const ok = await performLogin('admin', 'admin123');
+        if (!ok) {
+          setError('Connexion automatique impossible (mot de passe par défaut modifié). Connectez-vous manuellement.');
+        }
+      } catch {
+        setError('Connexion automatique impossible. Connectez-vous manuellement.');
+      } finally {
+        setLoading(false);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -146,15 +213,14 @@ export default function LoginPage() {
   return (
     <Box
       sx={{
-        minHeight: '100vh',
+        height: '100dvh',
+        overflowY: 'auto',
+        py: 4,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
         bgcolor: 'background.default',
-        background: (theme) =>
-          theme.palette.mode === 'dark'
-            ? 'linear-gradient(135deg, #0F1724 0%, #1A2332 50%, #0F1724 100%)'
-            : 'linear-gradient(135deg, #F5F7FA 0%, #E8ECF2 50%, #F5F7FA 100%)',
+        background: 'radial-gradient(ellipse at 20% 20%, var(--workspace-tint), transparent 60%), var(--workspace-bg)',
       }}
     >
       <Card sx={{ width: '100%', maxWidth: 420, mx: 2 }}>
@@ -174,7 +240,7 @@ export default function LoginPage() {
               <StorefrontOutlined sx={{ fontSize: 32 }} />
             </Avatar>
             <Typography variant="h4" fontWeight={800}>
-              Vente en ligne
+              ALTENIA TECHNOLOGIE
             </Typography>
             <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
               {isRegistering ? 'Créer un compte administrateur' : 'Gestion des commandes'}

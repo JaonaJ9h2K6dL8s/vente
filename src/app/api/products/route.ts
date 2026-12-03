@@ -13,11 +13,12 @@ type VariantInput = {
 
 export async function GET(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const { searchParams } = new URL(request.url);
     const search = searchParams.get('search') || '';
     const category = searchParams.get('category') || '';
     const userId = searchParams.get('userId') || '';
+    const departmentId = searchParams.get('departmentId') || '';
     const includeArchived = searchParams.get('includeArchived') === '1';
     const archivedOnly = searchParams.get('archivedOnly') === '1';
     const page = parseInt(searchParams.get('page') || '1');
@@ -30,6 +31,11 @@ export async function GET(request: NextRequest) {
 
     let whereClause = 'WHERE p.userId = ?';
     const params: (string | number)[] = [userId];
+
+    if (departmentId) {
+      whereClause += ' AND p.departmentId = ?';
+      params.push(departmentId);
+    }
 
     if (archivedOnly) {
       whereClause += ' AND p.isActive = 0';
@@ -47,11 +53,11 @@ export async function GET(request: NextRequest) {
     }
 
     // Single query with JOIN instead of N+1 queries
-    const products = db.prepare(
+    const products = await db.prepare(
       `SELECT p.* FROM products p ${whereClause} ORDER BY p.updatedAt DESC LIMIT ? OFFSET ?`
     ).all(...params, limit, offset) as Array<Record<string, unknown>>;
 
-    const total = db.prepare(
+    const total = await db.prepare(
       `SELECT COUNT(*) as count FROM products p ${whereClause}`
     ).get(...params) as { count: number };
 
@@ -59,15 +65,15 @@ export async function GET(request: NextRequest) {
     if (products.length > 0) {
       const productIds = products.map(p => p.id as string);
       const placeholders = productIds.map(() => '?').join(',');
-      const allVariants = db.prepare(
+      const allVariants = await db.prepare(
         `SELECT * FROM product_variants WHERE productId IN (${placeholders})`
       ).all(...productIds) as Array<Record<string, unknown>>;
 
       // Group variants by productId
       const variantsByProduct = new Map<string, Array<Record<string, unknown>>>();
-      
+
       // Load all order items to find used codes
-      const allOrderItems = db.prepare(
+      const allOrderItems = await db.prepare(
         `SELECT oi.variantId, oi.variantSize FROM order_items oi
          JOIN orders o ON o.id = oi.orderId
          JOIN product_variants pv ON pv.id = oi.variantId
@@ -103,7 +109,7 @@ export async function GET(request: NextRequest) {
         ? ''
         : 'AND isActive = 1';
 
-    const categories = db.prepare(
+    const categories = await db.prepare(
       `SELECT DISTINCT category
        FROM products
        WHERE userId = ? ${categoriesStatusClause} AND category != ''
@@ -125,7 +131,7 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const body = await request.json();
     if (body?.action === 'cleanupStock') {
       const userId = body.userId;
@@ -136,36 +142,36 @@ export async function POST(request: NextRequest) {
 
       const now = new Date().toISOString();
       const archiveDate = now.slice(0, 10);
-      const products = db.prepare(
+      const products = await db.prepare(
         'SELECT id, name FROM products WHERE userId = ? AND isActive = 1'
       ).all(userId) as Array<{ id: string; name: string }>;
 
       let deletedCount = 0;
       let archivedCount = 0;
 
-      const tryDeleteProduct = db.transaction((productId: string, uid: string) => {
-        db.prepare('DELETE FROM product_variants WHERE productId = ?').run(productId);
-        db.prepare('DELETE FROM products WHERE id = ? AND userId = ?').run(productId, uid);
+      const tryDeleteProduct = db.transaction(async (productId: string, uid: string) => {
+        await db.prepare('DELETE FROM product_variants WHERE productId = ?').run(productId);
+        await db.prepare('DELETE FROM products WHERE id = ? AND userId = ?').run(productId, uid);
       });
 
-      const archiveProduct = db.transaction((productId: string, uid: string, name: string) => {
+      const archiveProduct = db.transaction(async (productId: string, uid: string, name: string) => {
         const archivedName = name.startsWith('[ARCHIVE') ? name : `[ARCHIVE ${archiveDate}] ${name}`;
-        db.prepare('UPDATE products SET isActive = 0, name = ?, updatedAt = ? WHERE id = ? AND userId = ?')
+        await db.prepare('UPDATE products SET isActive = 0, name = ?, updatedAt = ? WHERE id = ? AND userId = ?')
           .run(archivedName, now, productId, uid);
-        db.prepare('UPDATE product_variants SET stock = 0 WHERE productId = ?').run(productId);
+        await db.prepare('UPDATE product_variants SET stock = 0 WHERE productId = ?').run(productId);
       });
 
       for (const product of products) {
         try {
-          tryDeleteProduct(product.id, userId);
+          await tryDeleteProduct(product.id, userId);
           deletedCount += 1;
         } catch {
-          archiveProduct(product.id, userId, product.name);
+          await archiveProduct(product.id, userId, product.name);
           archivedCount += 1;
         }
       }
 
-      db.prepare(
+      await db.prepare(
         'INSERT INTO activity_logs (id, userId, username, action, entity, entityId, details) VALUES (?, ?, ?, ?, ?, ?, ?)'
       ).run(
         uuidv4(),
@@ -195,18 +201,18 @@ export async function POST(request: NextRequest) {
     }
 
     const insertProduct = db.prepare(
-      'INSERT INTO products (id, userId, code, name, description, category, unit, imageUrl, isActive, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      'INSERT INTO products (id, userId, code, name, description, category, unit, imageUrl, isActive, createdAt, updatedAt, departmentId) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     );
     const insertVariant = db.prepare(
       'INSERT INTO product_variants (id, productId, size, color, price, purchasePrice, stock, sku) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
     );
 
-    const transaction = db.transaction(() => {
-      insertProduct.run(productId, userId, body.code || '', body.name, body.description || '', body.category || '', body.unit || '', body.imageUrl || '', 1, now, now);
+    const transaction = db.transaction(async () => {
+      await insertProduct.run(productId, userId, body.code || '', body.name, body.description || '', body.category || '', body.unit || '', body.imageUrl || '', 1, now, now, String(body.departmentId || ''));
 
       if (body.variants && body.variants.length > 0) {
         for (const variant of body.variants) {
-          insertVariant.run(
+          await insertVariant.run(
             uuidv4(), productId, variant.size || '', variant.color || '',
             variant.price || 0, variant.purchasePrice || 0, variant.stock || 0, variant.sku || ''
           );
@@ -214,14 +220,14 @@ export async function POST(request: NextRequest) {
       }
     });
 
-    transaction();
+    await transaction();
 
-    db.prepare(
+    await db.prepare(
       'INSERT INTO activity_logs (id, userId, username, action, entity, entityId, details) VALUES (?, ?, ?, ?, ?, ?, ?)'
     ).run(uuidv4(), userId, username, 'create', 'product', productId, `Produit créé: ${body.name}`);
 
-    const product = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
-    const variants = db.prepare('SELECT * FROM product_variants WHERE productId = ?').all(productId);
+    const product = await db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
+    const variants = await db.prepare('SELECT * FROM product_variants WHERE productId = ?').all(productId);
 
     return NextResponse.json({ ...product as object, variants }, { status: 201 });
   } catch (error) {
@@ -232,7 +238,7 @@ export async function POST(request: NextRequest) {
 
 export async function PUT(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const body = await request.json();
     const now = new Date().toISOString();
     const userId = body.userId;
@@ -242,21 +248,21 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: 'Utilisateur requis' }, { status: 400 });
     }
 
-    const existing = db.prepare('SELECT id FROM products WHERE id = ? AND userId = ?').get(body.id, userId);
+    const existing = await db.prepare('SELECT id FROM products WHERE id = ? AND userId = ?').get(body.id, userId);
     if (!existing) {
       return NextResponse.json({ error: 'Produit non trouvé' }, { status: 404 });
     }
 
     const variants: VariantInput[] = Array.isArray(body.variants) ? body.variants : [];
 
-    const transaction = db.transaction(() => {
-      db.prepare(
+    const transaction = db.transaction(async () => {
+      await db.prepare(
         'UPDATE products SET code = ?, name = ?, description = ?, category = ?, unit = ?, imageUrl = ?, isActive = ?, updatedAt = ? WHERE id = ? AND userId = ?'
       ).run(body.code || '', body.name, body.description || '', body.category || '', body.unit || '', body.imageUrl || '', body.isActive ? 1 : 0, now, body.id, userId);
 
       // Handle variants update intelligently to preserve foreign keys
       const currentVariantIds = variants.map((v) => v.id).filter(Boolean) as string[];
-      
+
       // Delete removed variants (only if they are not used in orders - otherwise this might fail, but that's expected for data integrity)
       // If a variant is used in an order, we CANNOT delete it.
       // Strategy: Try to delete. If it fails, ignore (it means it's used).
@@ -264,18 +270,18 @@ export async function PUT(request: NextRequest) {
       // Better: We only delete if we can. If we can't, we keep it but maybe set stock to 0 or inactive?
       // For now, let's try to delete. If it fails, the transaction aborts, which is safer than corruption.
       // But user wants to update STOCK of an existing variant.
-      
+
       if (currentVariantIds.length > 0) {
         // Delete variants not in the list
         const placeholders = currentVariantIds.map(() => '?').join(',');
-        db.prepare(`DELETE FROM product_variants WHERE productId = ? AND id NOT IN (${placeholders})`).run(body.id, ...currentVariantIds);
+        await db.prepare(`DELETE FROM product_variants WHERE productId = ? AND id NOT IN (${placeholders})`).run(body.id, ...currentVariantIds);
       } else {
         // If no variants provided or all new, try to delete all old ones?
         // If we are adding new ones, we shouldn't delete all if we didn't pass IDs.
         // But the frontend now passes IDs.
         // If the list is empty, we delete all.
         if (Array.isArray(body.variants) && body.variants.length === 0) {
-           db.prepare('DELETE FROM product_variants WHERE productId = ?').run(body.id);
+           await db.prepare('DELETE FROM product_variants WHERE productId = ?').run(body.id);
         }
       }
 
@@ -290,20 +296,20 @@ export async function PUT(request: NextRequest) {
         for (const variant of variants) {
           if (variant.id) {
             // Try update (Note: we don't update purchasePrice here, it stays as is)
-            const res = updateVariant.run(
+            const res = await updateVariant.run(
               variant.size || '', variant.color || '', variant.price || 0, variant.stock || 0, variant.sku || '',
               variant.id, body.id
             );
             if (res.changes === 0) {
               // ID provided but not found? Insert it.
-              insertVariant.run(
+              await insertVariant.run(
                 variant.id, body.id, variant.size || '', variant.color || '',
                 variant.price || 0, 0, variant.stock || 0, variant.sku || ''
               );
             }
           } else {
             // Insert new
-            insertVariant.run(
+            await insertVariant.run(
               uuidv4(), body.id, variant.size || '', variant.color || '',
               variant.price || 0, 0, variant.stock || 0, variant.sku || ''
             );
@@ -312,14 +318,14 @@ export async function PUT(request: NextRequest) {
       }
     });
 
-    transaction();
+    await transaction();
 
-    db.prepare(
+    await db.prepare(
       'INSERT INTO activity_logs (id, userId, username, action, entity, entityId, details) VALUES (?, ?, ?, ?, ?, ?, ?)'
     ).run(uuidv4(), userId, username, 'update', 'product', body.id, `Produit modifié: ${body.name}`);
 
-    const product = db.prepare('SELECT * FROM products WHERE id = ? AND userId = ?').get(body.id, userId);
-    const productVariants = db.prepare('SELECT * FROM product_variants WHERE productId = ?').all(body.id);
+    const product = await db.prepare('SELECT * FROM products WHERE id = ? AND userId = ?').get(body.id, userId);
+    const productVariants = await db.prepare('SELECT * FROM product_variants WHERE productId = ?').all(body.id);
 
     return NextResponse.json({ ...product as object, variants: productVariants });
   } catch (error) {
@@ -330,7 +336,7 @@ export async function PUT(request: NextRequest) {
 
 export async function DELETE(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const { searchParams } = new URL(request.url);
     const id = searchParams.get('id');
     const userId = searchParams.get('userId') || '';
@@ -338,17 +344,17 @@ export async function DELETE(request: NextRequest) {
     if (!id) return NextResponse.json({ error: 'ID requis' }, { status: 400 });
     if (!userId) return NextResponse.json({ error: 'Utilisateur requis' }, { status: 400 });
 
-    const product = db.prepare('SELECT name FROM products WHERE id = ? AND userId = ?').get(id, userId) as { name: string } | undefined;
+    const product = await db.prepare('SELECT name FROM products WHERE id = ? AND userId = ?').get(id, userId) as { name: string } | undefined;
     if (!product) return NextResponse.json({ error: 'Produit non trouvé' }, { status: 404 });
 
-    const deleteTransaction = db.transaction(() => {
-      db.prepare('DELETE FROM product_variants WHERE productId = ?').run(id);
-      db.prepare('DELETE FROM products WHERE id = ? AND userId = ?').run(id, userId);
+    const deleteTransaction = db.transaction(async () => {
+      await db.prepare('DELETE FROM product_variants WHERE productId = ?').run(id);
+      await db.prepare('DELETE FROM products WHERE id = ? AND userId = ?').run(id, userId);
     });
 
     try {
-      deleteTransaction();
-      db.prepare(
+      await deleteTransaction();
+      await db.prepare(
         'INSERT INTO activity_logs (id, userId, username, action, entity, entityId, details) VALUES (?, ?, ?, ?, ?, ?, ?)'
       ).run(uuidv4(), userId, username, 'delete', 'product', id, `Produit supprimé: ${product?.name || id}`);
       return NextResponse.json({ success: true, mode: 'deleted' });
@@ -357,15 +363,15 @@ export async function DELETE(request: NextRequest) {
       const archiveDate = now.slice(0, 10);
       const archivedName = product.name.startsWith('[ARCHIVE') ? product.name : `[ARCHIVE ${archiveDate}] ${product.name}`;
 
-      const archiveTransaction = db.transaction(() => {
-        db.prepare('UPDATE products SET isActive = 0, name = ?, updatedAt = ? WHERE id = ? AND userId = ?')
+      const archiveTransaction = db.transaction(async () => {
+        await db.prepare('UPDATE products SET isActive = 0, name = ?, updatedAt = ? WHERE id = ? AND userId = ?')
           .run(archivedName, now, id, userId);
-        db.prepare('UPDATE product_variants SET stock = 0 WHERE productId = ?').run(id);
+        await db.prepare('UPDATE product_variants SET stock = 0 WHERE productId = ?').run(id);
       });
 
-      archiveTransaction();
+      await archiveTransaction();
 
-      db.prepare(
+      await db.prepare(
         'INSERT INTO activity_logs (id, userId, username, action, entity, entityId, details) VALUES (?, ?, ?, ?, ?, ?, ?)'
       ).run(uuidv4(), userId, username, 'archive', 'product', id, `Produit archivé (lié à des commandes): ${product.name}`);
 

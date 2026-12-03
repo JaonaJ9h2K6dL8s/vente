@@ -23,7 +23,7 @@ type VariantRow = {
 
 export async function GET(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const { searchParams } = new URL(request.url);
     const userId = searchParams.get('userId') || '';
     const page = parseInt(searchParams.get('page') || '1');
@@ -57,11 +57,11 @@ export async function GET(request: NextRequest) {
       params.push(dateTo);
     }
 
-    const total = db.prepare(
+    const total = await db.prepare(
       `SELECT COUNT(*) as count FROM stock_movements ${whereClause}`
     ).get(...params) as { count: number };
 
-    const movements = db.prepare(
+    const movements = await db.prepare(
       `SELECT * FROM stock_movements ${whereClause} ORDER BY createdAt DESC LIMIT ? OFFSET ?`
     ).all(...params, limit, offset);
 
@@ -74,7 +74,7 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const body = await request.json();
     const userId = body.userId || '';
     const username = body.username || '';
@@ -100,26 +100,26 @@ export async function POST(request: NextRequest) {
 
       const now = new Date().toISOString();
 
-      const transaction = db.transaction(() => {
+      const transaction = db.transaction(async () => {
         for (const row of rows) {
           const quantity = Number(row.quantity || 0);
           if (quantity <= 0) { skipped++; continue; }
-          let product = (row.code ? findProductByCode.get(userId, row.code) : undefined) as ProductRow | undefined;
+          let product = (row.code ? await findProductByCode.get(userId, row.code) : undefined) as ProductRow | undefined;
           if (!product && row.designation) {
-            product = findProductByName.get(userId, row.designation) as ProductRow | undefined;
+            product = await findProductByName.get(userId, row.designation) as ProductRow | undefined;
           }
           if (!product) { skipped++; continue; }
-          let variant = findFirstVariant.get(product.id) as VariantRow | undefined;
+          let variant = await findFirstVariant.get(product.id) as VariantRow | undefined;
           if (!variant) {
             const variantId = uuidv4();
-            insertVariant.run(variantId, product.id, 'Standard', '', 0, 0, '');
+            await insertVariant.run(variantId, product.id, 'Standard', '', 0, 0, '');
             variant = { id: variantId, size: 'Standard', stock: 0 };
           }
           const currentStock = Number(variant.stock || 0);
           const nextStock = movementType === 'out' ? currentStock - quantity : currentStock + quantity;
           if (nextStock < 0) { skipped++; continue; }
-          updateVariantStock.run(nextStock, variant.id);
-          insertMovement.run(
+          await updateVariantStock.run(nextStock, variant.id);
+          await insertMovement.run(
             uuidv4(),
             userId,
             product.id,
@@ -138,7 +138,7 @@ export async function POST(request: NextRequest) {
         }
       });
 
-      transaction();
+      await transaction();
 
       return NextResponse.json({ updated, skipped });
     }
@@ -153,12 +153,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Données invalides' }, { status: 400 });
     }
 
-    const product = db.prepare('SELECT * FROM products WHERE id = ? AND userId = ?').get(productId, userId) as ProductRow | undefined;
+    const product = await db.prepare('SELECT * FROM products WHERE id = ? AND userId = ?').get(productId, userId) as ProductRow | undefined;
     if (!product) {
       return NextResponse.json({ error: 'Produit introuvable' }, { status: 404 });
     }
 
-    const variant = db.prepare('SELECT * FROM product_variants WHERE id = ? AND productId = ?').get(variantId, productId) as VariantRow | undefined;
+    const variant = await db.prepare('SELECT * FROM product_variants WHERE id = ? AND productId = ?').get(variantId, productId) as VariantRow | undefined;
     if (!variant) {
       return NextResponse.json({ error: 'Taille introuvable' }, { status: 404 });
     }
@@ -170,12 +170,12 @@ export async function POST(request: NextRequest) {
     }
 
     if (movementType === 'out' && String(reason || '').startsWith('Sortie boutique')) {
-      const sewingIn = db.prepare(
+      const sewingIn = await db.prepare(
         `SELECT COALESCE(SUM(quantity), 0) as total
          FROM stock_movements
          WHERE userId = ? AND productId = ? AND variantId = ? AND movementType = 'in' AND reason LIKE 'Production couture%'`
       ).get(userId, productId, variantId) as { total: number };
-      const sewingOut = db.prepare(
+      const sewingOut = await db.prepare(
         `SELECT COALESCE(SUM(quantity), 0) as total
          FROM stock_movements
          WHERE userId = ? AND productId = ? AND variantId = ? AND movementType = 'out' AND reason LIKE 'Sortie boutique%'`
@@ -188,9 +188,9 @@ export async function POST(request: NextRequest) {
 
     const now = new Date().toISOString();
 
-    const transaction = db.transaction(() => {
-      db.prepare('UPDATE product_variants SET stock = ? WHERE id = ?').run(nextStock, variantId);
-      db.prepare(
+    const transaction = db.transaction(async () => {
+      await db.prepare('UPDATE product_variants SET stock = ? WHERE id = ?').run(nextStock, variantId);
+      await db.prepare(
         'INSERT INTO stock_movements (id, userId, productId, variantId, productCode, productName, unit, size, quantity, movementType, reason, createdBy, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
       ).run(
         uuidv4(),
@@ -209,7 +209,7 @@ export async function POST(request: NextRequest) {
       );
     });
 
-    transaction();
+    await transaction();
 
     return NextResponse.json({ ok: true });
   } catch (error) {
@@ -220,7 +220,7 @@ export async function POST(request: NextRequest) {
 
 export async function PUT(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const body = await request.json();
     const userId = body.userId || '';
     const id = body.id || '';
@@ -229,7 +229,7 @@ export async function PUT(request: NextRequest) {
     if (!userId) return NextResponse.json({ error: 'Utilisateur requis' }, { status: 400 });
     if (!id) return NextResponse.json({ error: 'ID requis' }, { status: 400 });
 
-    const movement = db.prepare('SELECT * FROM stock_movements WHERE id = ? AND userId = ?').get(id, userId) as Record<string, unknown> | undefined;
+    const movement = await db.prepare('SELECT * FROM stock_movements WHERE id = ? AND userId = ?').get(id, userId) as Record<string, unknown> | undefined;
     if (!movement) {
       return NextResponse.json({ error: 'Mouvement introuvable' }, { status: 404 });
     }
@@ -249,22 +249,22 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: 'Données invalides' }, { status: 400 });
     }
 
-    const product = db.prepare('SELECT * FROM products WHERE id = ? AND userId = ?').get(productId, userId) as Record<string, unknown> | undefined;
+    const product = await db.prepare('SELECT * FROM products WHERE id = ? AND userId = ?').get(productId, userId) as Record<string, unknown> | undefined;
     if (!product) return NextResponse.json({ error: 'Produit introuvable' }, { status: 404 });
-    const variant = db.prepare('SELECT * FROM product_variants WHERE id = ? AND productId = ?').get(variantId, productId) as Record<string, unknown> | undefined;
+    const variant = await db.prepare('SELECT * FROM product_variants WHERE id = ? AND productId = ?').get(variantId, productId) as Record<string, unknown> | undefined;
     if (!variant) return NextResponse.json({ error: 'Taille introuvable' }, { status: 404 });
 
     const oldEffect = oldType === 'in' ? oldQuantity : -oldQuantity;
     const newEffect = movementType === 'in' ? quantity : -quantity;
 
-    const transaction = db.transaction(() => {
+    const transaction = db.transaction(async () => {
       if (oldVariantId === variantId) {
         const currentStock = Number(variant.stock || 0);
         const nextStock = currentStock + (newEffect - oldEffect);
         if (nextStock < 0) throw new Error('Stock insuffisant');
-        db.prepare('UPDATE product_variants SET stock = ? WHERE id = ?').run(nextStock, variantId);
+        await db.prepare('UPDATE product_variants SET stock = ? WHERE id = ?').run(nextStock, variantId);
       } else {
-        const oldVariant = db.prepare('SELECT * FROM product_variants WHERE id = ? AND productId = ?').get(oldVariantId, oldProductId) as Record<string, unknown> | undefined;
+        const oldVariant = await db.prepare('SELECT * FROM product_variants WHERE id = ? AND productId = ?').get(oldVariantId, oldProductId) as Record<string, unknown> | undefined;
         if (!oldVariant) throw new Error('Taille introuvable');
         const oldCurrent = Number(oldVariant.stock || 0);
         const nextOld = oldCurrent - oldEffect;
@@ -272,11 +272,11 @@ export async function PUT(request: NextRequest) {
         const newCurrent = Number(variant.stock || 0);
         const nextNew = newCurrent + newEffect;
         if (nextNew < 0) throw new Error('Stock insuffisant');
-        db.prepare('UPDATE product_variants SET stock = ? WHERE id = ?').run(nextOld, oldVariantId);
-        db.prepare('UPDATE product_variants SET stock = ? WHERE id = ?').run(nextNew, variantId);
+        await db.prepare('UPDATE product_variants SET stock = ? WHERE id = ?').run(nextOld, oldVariantId);
+        await db.prepare('UPDATE product_variants SET stock = ? WHERE id = ?').run(nextNew, variantId);
       }
 
-      db.prepare(
+      await db.prepare(
         'UPDATE stock_movements SET productId = ?, variantId = ?, productCode = ?, productName = ?, unit = ?, size = ?, quantity = ?, movementType = ?, reason = ?, createdBy = ? WHERE id = ? AND userId = ?'
       ).run(
         productId,
@@ -295,12 +295,12 @@ export async function PUT(request: NextRequest) {
     });
 
     if (movementType === 'out' && String(reason || '').startsWith('Sortie boutique')) {
-      const sewingIn = db.prepare(
+      const sewingIn = await db.prepare(
         `SELECT COALESCE(SUM(quantity), 0) as total
          FROM stock_movements
          WHERE userId = ? AND productId = ? AND variantId = ? AND movementType = 'in' AND reason LIKE 'Production couture%'`
       ).get(userId, productId, variantId) as { total: number };
-      const sewingOut = db.prepare(
+      const sewingOut = await db.prepare(
         `SELECT COALESCE(SUM(quantity), 0) as total
          FROM stock_movements
          WHERE userId = ? AND productId = ? AND variantId = ? AND movementType = 'out' AND reason LIKE 'Sortie boutique%' AND id != ?`
@@ -311,7 +311,7 @@ export async function PUT(request: NextRequest) {
       }
     }
 
-    transaction();
+    await transaction();
 
     return NextResponse.json({ ok: true });
   } catch (error) {
@@ -322,14 +322,14 @@ export async function PUT(request: NextRequest) {
 
 export async function DELETE(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const { searchParams } = new URL(request.url);
     const id = searchParams.get('id') || '';
     const userId = searchParams.get('userId') || '';
     if (!id) return NextResponse.json({ error: 'ID requis' }, { status: 400 });
     if (!userId) return NextResponse.json({ error: 'Utilisateur requis' }, { status: 400 });
 
-    const movement = db.prepare('SELECT * FROM stock_movements WHERE id = ? AND userId = ?').get(id, userId) as Record<string, unknown> | undefined;
+    const movement = await db.prepare('SELECT * FROM stock_movements WHERE id = ? AND userId = ?').get(id, userId) as Record<string, unknown> | undefined;
     if (!movement) return NextResponse.json({ error: 'Mouvement introuvable' }, { status: 404 });
 
     const productId = String(movement.productId || '');
@@ -337,7 +337,7 @@ export async function DELETE(request: NextRequest) {
     const quantity = Number(movement.quantity || 0);
     const movementType = movement.movementType === 'out' ? 'out' : 'in';
 
-    const variant = db.prepare('SELECT * FROM product_variants WHERE id = ? AND productId = ?').get(variantId, productId) as Record<string, unknown> | undefined;
+    const variant = await db.prepare('SELECT * FROM product_variants WHERE id = ? AND productId = ?').get(variantId, productId) as Record<string, unknown> | undefined;
     if (!variant) return NextResponse.json({ error: 'Taille introuvable' }, { status: 404 });
 
     const currentStock = Number(variant.stock || 0);
@@ -346,12 +346,12 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: 'Stock insuffisant' }, { status: 400 });
     }
 
-    const transaction = db.transaction(() => {
-      db.prepare('UPDATE product_variants SET stock = ? WHERE id = ?').run(nextStock, variantId);
-      db.prepare('DELETE FROM stock_movements WHERE id = ? AND userId = ?').run(id, userId);
+    const transaction = db.transaction(async () => {
+      await db.prepare('UPDATE product_variants SET stock = ? WHERE id = ?').run(nextStock, variantId);
+      await db.prepare('DELETE FROM stock_movements WHERE id = ? AND userId = ?').run(id, userId);
     });
 
-    transaction();
+    await transaction();
 
     return NextResponse.json({ ok: true });
   } catch {

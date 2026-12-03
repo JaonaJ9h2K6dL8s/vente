@@ -4,7 +4,7 @@ import { v4 as uuidv4 } from 'uuid';
 
 export async function GET(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const { searchParams } = new URL(request.url);
     const userId = searchParams.get('userId') || '';
 
@@ -12,7 +12,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Utilisateur requis' }, { status: 400 });
     }
 
-    const needs = db.prepare(
+    const needs = await db.prepare(
       'SELECT * FROM purchase_needs WHERE userId = ? ORDER BY createdAt DESC'
     ).all(userId);
 
@@ -25,7 +25,7 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const body = await request.json();
     const userId = body.userId || '';
     const username = body.username || '';
@@ -38,7 +38,7 @@ export async function POST(request: NextRequest) {
     }
 
     const id = uuidv4();
-    db.prepare(
+    await db.prepare(
       'INSERT INTO purchase_needs (id, userId, requester, description, quantity, createdAt) VALUES (?, ?, ?, ?, ?, datetime(\'now\'))'
     ).run(id, userId, username, body.description, Number(body.quantity || 0));
 
@@ -51,7 +51,7 @@ export async function POST(request: NextRequest) {
 
 export async function DELETE(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const { searchParams } = new URL(request.url);
     const id = searchParams.get('id');
     const userId = searchParams.get('userId') || '';
@@ -59,7 +59,7 @@ export async function DELETE(request: NextRequest) {
     if (!id) return NextResponse.json({ error: 'ID requis' }, { status: 400 });
     if (!userId) return NextResponse.json({ error: 'Utilisateur requis' }, { status: 400 });
 
-    db.prepare('DELETE FROM purchase_needs WHERE id = ? AND userId = ?').run(id, userId);
+    await db.prepare('DELETE FROM purchase_needs WHERE id = ? AND userId = ?').run(id, userId);
     return NextResponse.json({ success: true });
   } catch (error) {
     console.error('Delete purchase need error:', error);

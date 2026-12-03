@@ -6,7 +6,7 @@ import { v4 as uuidv4 } from 'uuid';
 export async function POST(request: NextRequest) {
   try {
     const { username, password } = await request.json();
-    const db = getDb();
+    const db = await getDb();
 
     if (!username || !password) {
         return NextResponse.json({ error: 'Tous les champs sont requis' }, { status: 400 });
@@ -16,7 +16,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Le mot de passe doit contenir au moins 6 caractères' }, { status: 400 });
     }
 
-    const existingUser = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
+    const existingUser = await db.prepare('SELECT * FROM users WHERE username = ?').get(username);
     if (existingUser) {
       return NextResponse.json({ error: 'Ce nom d\'utilisateur existe déjà' }, { status: 400 });
     }
@@ -25,12 +25,12 @@ export async function POST(request: NextRequest) {
     // Remove hyphens to keep IDs cleaner if desired, or keep standard UUID
     const id = `usr_${uuidv4().replace(/-/g, '')}`;
 
-    db.prepare(
+    await db.prepare(
       'INSERT INTO users (id, username, password, role) VALUES (?, ?, ?, ?)'
     ).run(id, username, hashedPassword, 'admin');
 
     // Log activity
-    db.prepare(
+    await db.prepare(
       'INSERT INTO activity_logs (id, userId, username, action, entity, entityId, details) VALUES (?, ?, ?, ?, ?, ?, ?)'
     ).run(uuidv4(), id, username, 'register', 'auth', id, 'Inscription nouvel admin');
 

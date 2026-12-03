@@ -4,12 +4,12 @@ import { v4 as uuidv4 } from 'uuid';
 
 export async function GET(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const { searchParams } = new URL(request.url);
     const userId = searchParams.get('userId') || '';
     if (!userId) return NextResponse.json({ error: 'Utilisateur requis' }, { status: 400 });
 
-    const needs = db.prepare(
+    const needs = await db.prepare(
       'SELECT * FROM production_needs WHERE userId = ? ORDER BY createdAt DESC'
     ).all(userId);
 
@@ -22,7 +22,7 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const body = await request.json();
     const userId = body.userId || '';
     const username = body.username || '';
@@ -30,7 +30,7 @@ export async function POST(request: NextRequest) {
     if (!body.description) return NextResponse.json({ error: 'Description requise' }, { status: 400 });
 
     const id = uuidv4();
-    db.prepare(
+    await db.prepare(
       'INSERT INTO production_needs (id, userId, source, description, quantity, createdBy, createdAt) VALUES (?, ?, ?, ?, ?, ?, datetime(\'now\'))'
     ).run(id, userId, body.source || '', body.description, Number(body.quantity || 0), username);
 
@@ -43,14 +43,14 @@ export async function POST(request: NextRequest) {
 
 export async function DELETE(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const { searchParams } = new URL(request.url);
     const id = searchParams.get('id');
     const userId = searchParams.get('userId') || '';
     if (!id) return NextResponse.json({ error: 'ID requis' }, { status: 400 });
     if (!userId) return NextResponse.json({ error: 'Utilisateur requis' }, { status: 400 });
 
-    db.prepare('DELETE FROM production_needs WHERE id = ? AND userId = ?').run(id, userId);
+    await db.prepare('DELETE FROM production_needs WHERE id = ? AND userId = ?').run(id, userId);
     return NextResponse.json({ success: true });
   } catch (error) {
     console.error('Delete production need error:', error);

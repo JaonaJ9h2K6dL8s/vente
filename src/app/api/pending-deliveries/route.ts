@@ -23,8 +23,8 @@ type PendingDeliveryRow = {
   orderTotalQuantity: number;
 };
 
-function getPendingDeliveryById(db: ReturnType<typeof getDb>, id: string, userId: string) {
-  return db.prepare(
+async function getPendingDeliveryById(db: Awaited<ReturnType<typeof getDb>>, id: string, userId: string) {
+  return await db.prepare(
     `SELECT
       pd.*,
       COALESCE(o.isLiveOrder, 0) as isLiveOrder,
@@ -44,7 +44,7 @@ function getPendingDeliveryById(db: ReturnType<typeof getDb>, id: string, userId
 
 export async function GET(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const { searchParams } = new URL(request.url);
     const userId = searchParams.get('userId') || '';
     const paymentStatus = searchParams.get('paymentStatus') || '';
@@ -90,7 +90,7 @@ export async function GET(request: NextRequest) {
       params.push(limitDateTo);
     }
 
-    const rows = db.prepare(
+    const rows = await db.prepare(
       `SELECT
         pd.*,
         COALESCE(o.isLiveOrder, 0) as isLiveOrder,
@@ -139,7 +139,7 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const body = await request.json();
     const userId = body.userId || '';
     const username = body.username || '';
@@ -151,7 +151,7 @@ export async function POST(request: NextRequest) {
     if (!userId) return NextResponse.json({ error: 'Utilisateur requis' }, { status: 400 });
     if (!orderId) return NextResponse.json({ error: 'Commande requise' }, { status: 400 });
 
-    const order = db.prepare(
+    const order = await db.prepare(
       'SELECT id, orderNumber, clientName, status, totalAmount FROM orders WHERE id = ? AND userId = ?'
     ).get(orderId, userId) as { id: string; orderNumber: string; clientName: string; status: string; totalAmount: number } | undefined;
 
@@ -160,7 +160,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'La commande est déjà livrée ou annulée' }, { status: 400 });
     }
 
-    const quantityRow = db.prepare(
+    const quantityRow = await db.prepare(
       'SELECT COALESCE(SUM(quantity), 0) as total FROM order_items WHERE orderId = ?'
     ).get(orderId) as { total: number };
     const orderTotalQuantity = Number(quantityRow.total || 0);
@@ -183,7 +183,7 @@ export async function POST(request: NextRequest) {
 
     const id = uuidv4();
     const now = new Date().toISOString();
-    db.prepare(
+    await db.prepare(
       `INSERT INTO pending_deliveries
       (id, userId, orderId, orderNumber, clientName, pendingQuantity, paidAmount, paymentStatus, limitDate, notes, createdAt, updatedAt)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -202,11 +202,18 @@ export async function POST(request: NextRequest) {
       now
     );
 
-    db.prepare(
+    // Toute commande entrant en livraison en attente est marquée "En attente payer"
+    // (sauf si déjà payée) — cohérence entre commande et suivi de livraison.
+    if (paymentStatus !== 'paid' && order.status !== 'paid' && order.status !== 'pending') {
+      await db.prepare("UPDATE orders SET status = 'pending', updatedAt = ? WHERE id = ? AND userId = ?")
+        .run(now, order.id, userId);
+    }
+
+    await db.prepare(
       'INSERT INTO activity_logs (id, userId, username, action, entity, entityId, details) VALUES (?, ?, ?, ?, ?, ?, ?)'
     ).run(uuidv4(), userId, username, 'create', 'pending_delivery', id, `Livraison en attente créée: ${order.orderNumber || order.id.slice(0, 8)}`);
 
-    const created = getPendingDeliveryById(db, id, userId);
+    const created = await getPendingDeliveryById(db, id, userId);
     return NextResponse.json(created, { status: 201 });
   } catch (error) {
     console.error('Create pending delivery error:', error);
@@ -216,7 +223,7 @@ export async function POST(request: NextRequest) {
 
 export async function PUT(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const body = await request.json();
     const userId = body.userId || '';
     const username = body.username || '';
@@ -225,17 +232,17 @@ export async function PUT(request: NextRequest) {
     if (!userId) return NextResponse.json({ error: 'Utilisateur requis' }, { status: 400 });
     if (!id) return NextResponse.json({ error: 'ID requis' }, { status: 400 });
 
-    const existing = db.prepare(
+    const existing = await db.prepare(
       'SELECT id, orderId, pendingQuantity, paidAmount FROM pending_deliveries WHERE id = ? AND userId = ?'
     ).get(id, userId) as { id: string; orderId: string; pendingQuantity: number; paidAmount: number } | undefined;
 
     if (!existing) return NextResponse.json({ error: 'Livraison en attente introuvable' }, { status: 404 });
 
-    const quantityRow = db.prepare(
+    const quantityRow = await db.prepare(
       'SELECT COALESCE(SUM(quantity), 0) as total FROM order_items WHERE orderId = ?'
     ).get(existing.orderId) as { total: number };
     const orderTotalQuantity = Number(quantityRow.total || 0);
-    const orderRow = db.prepare(
+    const orderRow = await db.prepare(
       'SELECT totalAmount, status FROM orders WHERE id = ? AND userId = ?'
     ).get(existing.orderId, userId) as { totalAmount: number; status: string } | undefined;
     if (!orderRow) {
@@ -268,15 +275,15 @@ export async function PUT(request: NextRequest) {
     const notes = String(body.notes || '').trim();
     const now = new Date().toISOString();
 
-    db.prepare(
+    await db.prepare(
       'UPDATE pending_deliveries SET pendingQuantity = ?, paidAmount = ?, paymentStatus = ?, limitDate = ?, notes = ?, updatedAt = ? WHERE id = ? AND userId = ?'
     ).run(pendingQuantity, paidAmount, paymentStatus, limitDate, notes, now, id, userId);
 
-    db.prepare(
+    await db.prepare(
       'INSERT INTO activity_logs (id, userId, username, action, entity, entityId, details) VALUES (?, ?, ?, ?, ?, ?, ?)'
     ).run(uuidv4(), userId, username, 'update', 'pending_delivery', id, `Livraison en attente mise à jour: ${id}`);
 
-    const updated = getPendingDeliveryById(db, id, userId);
+    const updated = await getPendingDeliveryById(db, id, userId);
     return NextResponse.json(updated);
   } catch (error) {
     console.error('Update pending delivery error:', error);
@@ -286,7 +293,7 @@ export async function PUT(request: NextRequest) {
 
 export async function DELETE(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const { searchParams } = new URL(request.url);
     const userId = searchParams.get('userId') || '';
     const id = searchParams.get('id') || '';
@@ -295,13 +302,13 @@ export async function DELETE(request: NextRequest) {
     if (!userId) return NextResponse.json({ error: 'Utilisateur requis' }, { status: 400 });
     if (!id) return NextResponse.json({ error: 'ID requis' }, { status: 400 });
 
-    const row = db.prepare(
+    const row = await db.prepare(
       'SELECT orderNumber FROM pending_deliveries WHERE id = ? AND userId = ?'
     ).get(id, userId) as { orderNumber: string } | undefined;
     if (!row) return NextResponse.json({ error: 'Livraison en attente introuvable' }, { status: 404 });
 
-    db.prepare('DELETE FROM pending_deliveries WHERE id = ? AND userId = ?').run(id, userId);
-    db.prepare(
+    await db.prepare('DELETE FROM pending_deliveries WHERE id = ? AND userId = ?').run(id, userId);
+    await db.prepare(
       'INSERT INTO activity_logs (id, userId, username, action, entity, entityId, details) VALUES (?, ?, ?, ?, ?, ?, ?)'
     ).run(uuidv4(), userId, username, 'delete', 'pending_delivery', id, `Livraison en attente supprimée: ${row.orderNumber || id}`);
 

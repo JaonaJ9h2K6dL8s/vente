@@ -30,6 +30,7 @@ import {
     InputAdornment,
     LinearProgress,
     CircularProgress,
+    MenuItem,
     Table, TableBody, TableCell, TableContainer, TableHead,
     TablePagination,
     TableRow,
@@ -40,10 +41,29 @@ import {
 import { useSnackbar } from 'notistack';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuthStore } from '@/stores/authStore';
-import StockStatistics from './StockStatistics';
 import { Tabs, Tab } from '@mui/material';
 
 import JSZip from 'jszip';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import DownloadRoundedIcon from '@mui/icons-material/DownloadRounded';
+
+// Format de nombre avec point comme séparateur de milliers : 1.100.000
+function formatDot(value: number) {
+  return Math.round(Number(value || 0)).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}
+
+function formatDotMoney(value: number) {
+  return `${formatDot(value)} MGA`;
+}
+
+function pdfText(value: string) {
+  return value.replace(/[\u00a0\u202f]/g, ' ').replace(/œ/g, 'oe').replace(/Œ/g, 'Oe').replace(/[—–]/g, '-').replace(/’/g, "'");
+}
+
+function pdfFileName(value: string) {
+  return value.replace(/[\\/:*?"<>|]/g, '-').trim() || 'sans_code';
+}
 
 interface VariantForm {
   id?: string;
@@ -70,6 +90,58 @@ interface SpecialOfferDetails {
   }>;
 }
 
+interface DtfUsage {
+  percentage: number;
+  usedLengthMeters: number;
+  totalLengthMeters: number;
+  hasLengthData: boolean;
+}
+
+interface InvoiceItemApi {
+  id: string;
+  productId: string;
+  productName: string;
+  category: string;
+  variantSize: string;
+  description: string;
+  quantity: number;
+  lengthMeters: number | null;
+  unitCost: number;
+  totalCost: number;
+  soldQuantity: number;
+  currentStock: number;
+  dtfUsedPercent?: number;
+  dtfTotalLengthMeters?: number | null;
+  dtfUsedLengthMeters?: number | null;
+}
+
+interface SaleItemApi {
+  id: string;
+  orderId: string;
+  invoiceId: string;
+  variantId: string;
+  productName: string;
+  variantSize: string;
+  quantity: number;
+  unitPrice: number;
+  totalPrice: number;
+  deliveryDate: string | null;
+  orderStatus: 'paid' | 'delivered' | 'pending';
+}
+
+interface PurchaseInvoiceApi {
+  id: string;
+  invoiceNumber: string;
+  supplier: string;
+  invoiceDate: string;
+  paid: number;
+  paidAmount: number;
+  salePaymentAllocations?: Record<string, number>;
+  laborUnitPrice: number;
+  items: InvoiceItemApi[];
+  sales?: SaleItemApi[];
+}
+
 const emptyVariant: VariantForm = { size: '', color: '', price: 0, purchasePrice: 0, stock: 0, sku: '' };
 
 interface ProductRowProps {
@@ -77,18 +149,33 @@ interface ProductRowProps {
   totalStock: number;
   minPrice: number;
   variantCount: number;
+  dtfUsage?: DtfUsage;
   onEdit: (product: Product) => void;
   onViewSizes: (product: Product) => void;
   onDelete: (product: Product) => void;
 }
 
-const ProductRow = memo(function ProductRow({ product, totalStock, minPrice, variantCount, onEdit, onViewSizes, onDelete }: ProductRowProps) {
+const ProductRow = memo(function ProductRow({ product, totalStock, minPrice, variantCount, dtfUsage, onEdit, onViewSizes, onDelete }: ProductRowProps) {
   return (
     <TableRow key={product.id} hover>
       <TableCell>
         <Box>
           <Typography variant="body2" fontWeight={600}>{product.name}</Typography>
           <Typography variant="caption" color="text.secondary">{product.description || 'Pas de description'}</Typography>
+          {product.category?.trim().toLowerCase() === 'print dtf' && dtfUsage && (
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 0.5, flexWrap: 'wrap' }}>
+              <Chip
+                size="small"
+                color="info"
+                label={`DTF utilisé : ${dtfUsage.percentage.toLocaleString('fr-FR', { maximumFractionDigits: 2 })}%`}
+              />
+              {dtfUsage.hasLengthData && (
+                <Typography variant="caption" color="text.secondary">
+                  {dtfUsage.usedLengthMeters.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} m / {dtfUsage.totalLengthMeters.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} m
+                </Typography>
+              )}
+            </Box>
+          )}
         </Box>
       </TableCell>
       <TableCell>
@@ -105,9 +192,13 @@ const ProductRow = memo(function ProductRow({ product, totalStock, minPrice, var
         />
       </TableCell>
       <TableCell align="right">
-        <Typography variant="body2" fontWeight={600}>
-          {minPrice.toLocaleString('fr-FR')} MGA
-        </Typography>
+        {product.category?.trim().toLowerCase() === 'print dtf' ? (
+          <Chip size="small" color="info" label="Non vendu" />
+        ) : (
+          <Typography variant="body2" fontWeight={600}>
+            {minPrice.toLocaleString('fr-FR')} MGA
+          </Typography>
+        )}
       </TableCell>
       <TableCell align="center">
         <Tooltip title="Tailles / stocks"><IconButton size="small" onClick={() => onViewSizes(product)}><Inventory fontSize="small" /></IconButton></Tooltip>
@@ -122,9 +213,422 @@ const ProductRow = memo(function ProductRow({ product, totalStock, minPrice, var
   );
 });
 
+function CashSalesComparison({ userId }: { userId: string }) {
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [result, setResult] = useState<{
+    dateFrom: string;
+    dateTo: string;
+    cashTotal: number;
+    salesTotal: number;
+    invoices: Array<{ id: string; invoiceNumber: string; amount: number }>;
+  } | null>(null);
+
+  const compare = async () => {
+    if (!dateFrom || !dateTo || dateFrom > dateTo) {
+      setError('Choisissez une date de début et une date de fin valides.');
+      return;
+    }
+
+    setLoading(true);
+    setError('');
+    setResult(null);
+    try {
+      const cashParams = new URLSearchParams({ userId, dateFrom, dateTo });
+      const invoiceParams = new URLSearchParams({ userId });
+      const [cashResponse, invoiceResponse] = await Promise.all([
+        fetch(`/api/cash-entries?${cashParams}`, { cache: 'no-store' }),
+        fetch(`/api/purchase-invoices?${invoiceParams}`, { cache: 'no-store' }),
+      ]);
+      const [cashData, invoiceData] = await Promise.all([cashResponse.json(), invoiceResponse.json()]);
+      if (!cashResponse.ok || !invoiceResponse.ok) {
+        throw new Error(cashData.error || invoiceData.error || 'Impossible de charger les données.');
+      }
+      if (!Array.isArray(invoiceData.invoices) || !Number.isFinite(Number(cashData.totalAmount))) {
+        throw new Error('Les données reçues sont invalides.');
+      }
+      const invoiceTotals = (invoiceData.invoices as PurchaseInvoiceApi[]).map((invoice) => ({
+        id: invoice.id,
+        invoiceNumber: invoice.invoiceNumber || '(sans code)',
+        amount: (invoice.sales || []).reduce((sum, sale) => {
+          const deliveryDay = String(sale.deliveryDate || '').slice(0, 10);
+          return deliveryDay && deliveryDay >= dateFrom && deliveryDay <= dateTo
+            ? sum + Number(sale.totalPrice || 0)
+            : sum;
+        }, 0),
+      }));
+      setResult({
+        dateFrom,
+        dateTo,
+        cashTotal: Number(cashData.totalAmount),
+        salesTotal: invoiceTotals.reduce((sum, invoice) => sum + invoice.amount, 0),
+        invoices: invoiceTotals.filter((invoice) => invoice.amount !== 0),
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Impossible de charger les données.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <Card sx={{ mb: 3, border: '1px solid', borderColor: 'divider', boxShadow: 'none' }}>
+      <CardContent>
+        <Typography variant="h6" fontWeight={700} sx={{ mb: 1 }}>
+          Comparaison de l’argent entrant et des ventes
+        </Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+          Choisissez une période commune : date d’ajout pour l’argent entrant et date de livraison pour les ventes.
+        </Typography>
+        <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1.5 }}>
+          <TextField type="date" size="small" label="Date début" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} disabled={loading} slotProps={{ inputLabel: { shrink: true } }} />
+          <TextField type="date" size="small" label="Date fin" value={dateTo} onChange={(event) => setDateTo(event.target.value)} disabled={loading} slotProps={{ inputLabel: { shrink: true } }} />
+          <Button variant="contained" onClick={compare} disabled={loading || !userId}>
+            {loading ? 'Comparaison...' : 'Comparer'}
+          </Button>
+        </Box>
+        {error && <Alert severity="error" sx={{ mt: 2 }}>{error}</Alert>}
+        {result && (
+          <Box sx={{ mt: 2 }}>
+            <Typography variant="subtitle2" sx={{ mb: 1 }}>
+              Période du {result.dateFrom} au {result.dateTo}, dates incluses
+            </Typography>
+            <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 1.5 }}>
+              <Box sx={{ p: 1.5, bgcolor: 'action.hover', borderRadius: 1.5 }}>
+                <Typography variant="body2" color="text.secondary">Argent entrant</Typography>
+                <Typography fontWeight={800}>{formatDotMoney(result.cashTotal)}</Typography>
+              </Box>
+              <Box sx={{ p: 1.5, bgcolor: 'action.hover', borderRadius: 1.5 }}>
+                <Typography variant="body2" color="text.secondary">Total des ventes par facture</Typography>
+                <Typography fontWeight={800}>{formatDotMoney(result.salesTotal)}</Typography>
+              </Box>
+              <Box sx={{ p: 1.5, bgcolor: 'action.hover', borderRadius: 1.5 }}>
+                <Typography variant="body2" color="text.secondary">Écart : argent entrant − ventes</Typography>
+                <Typography fontWeight={800}>{formatDotMoney(result.cashTotal - result.salesTotal)}</Typography>
+              </Box>
+            </Box>
+            <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>
+              Les entrées sont globales à l’entreprise et ne sont pas attribuées à une facture. Les ventes comprennent les commandes payées, livrées ou en attente de paiement ; celles sans date de livraison sont exclues.
+            </Typography>
+            {result.invoices.length > 0 && (
+              <TableContainer sx={{ mt: 1.5 }}>
+                <Table size="small" aria-label="Ventes par facture sur la période">
+                  <TableHead><TableRow><TableCell>Facture</TableCell><TableCell align="right">Total vendu</TableCell></TableRow></TableHead>
+                  <TableBody>
+                    {result.invoices.map((invoice) => (
+                      <TableRow key={invoice.id}><TableCell>{invoice.invoiceNumber}</TableCell><TableCell align="right">{formatDotMoney(invoice.amount)}</TableCell></TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+            )}
+          </Box>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+const InvoiceSalesReport = memo(function InvoiceSalesReport({ invoice, onPay, isPaying }: {
+  invoice: PurchaseInvoiceApi;
+  onPay: (invoice: PurchaseInvoiceApi, saleIds: string[], action: 'paySales' | 'reconcileSales') => void;
+  isPaying: boolean;
+}) {
+  const { enqueueSnackbar } = useSnackbar();
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [articleFilter, setArticleFilter] = useState('');
+  const [sort, setSort] = useState('article-asc');
+  const [showSales, setShowSales] = useState(false);
+  const invoiceSales = useMemo(() => invoice.sales || [], [invoice.sales]);
+  const articleOptions = useMemo(() => Array.from(
+    new Map(invoiceSales.map((sale) => [sale.variantId, sale])).values(),
+  ).sort((left, right) => left.productName.localeCompare(right.productName, 'fr', { sensitivity: 'base' })
+    || left.variantSize.localeCompare(right.variantSize, 'fr', { numeric: true })), [invoiceSales]);
+  const sales = useMemo(() => {
+    const collator = new Intl.Collator('fr', { sensitivity: 'base', numeric: true });
+    return invoiceSales.filter((sale) => {
+      const deliveryDay = String(sale.deliveryDate || '').slice(0, 10);
+      return (!startDate || deliveryDay >= startDate)
+        && (!endDate || deliveryDay <= endDate)
+        && (!articleFilter || sale.variantId === articleFilter);
+    }).sort((left, right) => {
+      const articleComparison = collator.compare(left.productName, right.productName)
+        || collator.compare(left.variantSize, right.variantSize);
+      const dateComparison = String(left.deliveryDate || '').localeCompare(String(right.deliveryDate || ''));
+      const direction = sort.endsWith('desc') ? -1 : 1;
+      return (sort.startsWith('article') ? articleComparison : dateComparison) * direction
+        || (sort.startsWith('article') ? dateComparison : articleComparison)
+        || left.id.localeCompare(right.id);
+    });
+  }, [invoiceSales, startDate, endDate, articleFilter, sort]);
+  const totalQuantity = sales.reduce((sum, sale) => sum + Number(sale.quantity || 0), 0);
+  const totalAmount = sales.reduce((sum, sale) => sum + Number(sale.totalPrice || 0), 0);
+  const clothingQuantity = invoice.items
+    .filter((item) => ['vetement', 'vetements'].includes(String(item.category || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase()))
+    .reduce((sum, item) => sum + Number(item.quantity || 0), 0);
+  const dtfItems = invoice.items.filter((item) => String(item.category || '').trim().toLowerCase() === 'print dtf');
+  const dtfUsageRatio = clothingQuantity > 0 ? totalQuantity / clothingQuantity : 0;
+  const dtfTotalLength = dtfItems.reduce((sum, item) => sum + Number(item.dtfTotalLengthMeters || 0), 0);
+  const hasDtfLengthData = dtfItems.some((item) => item.dtfTotalLengthMeters != null);
+  const dtfUsedLength = dtfTotalLength * dtfUsageRatio;
+  const dtfUsedCost = dtfItems.reduce((sum, item) => sum + Number(item.totalCost || 0), 0) * dtfUsageRatio;
+  const laborTotal = totalQuantity * Number(invoice.laborUnitPrice || 0);
+  const combinedTotal = totalAmount + dtfUsedCost + laborTotal;
+  const invoiceTotal = invoice.items.reduce((sum, item) => sum + Number(item.totalCost || 0), 0);
+  const remainingDue = Math.max(0, invoiceTotal - Number(invoice.paidAmount || 0));
+  const allocations = invoice.salePaymentAllocations || {};
+  const allocatedAmount = Object.values(allocations).reduce((sum, amount) => sum + Number(amount || 0), 0);
+  const unallocatedAmount = Math.max(0, Number(invoice.paidAmount || 0) - allocatedAmount);
+  const extraPerItem = Number(invoice.laborUnitPrice || 0) + (clothingQuantity > 0
+    ? dtfItems.reduce((sum, item) => sum + Number(item.totalCost || 0), 0) / clothingQuantity
+    : 0);
+  const saleDue = (sale: SaleItemApi) => Math.round((Number(sale.totalPrice || 0) + Number(sale.quantity || 0) * extraPerItem) * 100) / 100;
+  const selectedPaid = sales.reduce((sum, sale) => sum + Math.min(saleDue(sale), Number(allocations[sale.id] || 0)), 0);
+  const selectedUnpaid = sales.reduce((sum, sale) => sum + Math.max(0, saleDue(sale) - Number(allocations[sale.id] || 0)), 0);
+  const payableAmount = Math.min(selectedUnpaid, remainingDue);
+  const invalidAllocations = Object.entries(allocations).some(([saleId, amount]) => {
+    const sale = invoiceSales.find((item) => item.id === saleId);
+    return !sale || Number(amount) > saleDue(sale) + 0.005;
+  }) || allocatedAmount > Number(invoice.paidAmount || 0) + 0.005;
+
+  const exportSalesPdf = () => {
+    try {
+      const doc = new jsPDF({ orientation: 'landscape' });
+      doc.setFontSize(15);
+      doc.setFont('helvetica', 'bold');
+      doc.text(pdfText(`Articles vendus - ${invoice.invoiceNumber || 'sans code'}`), 14, 16);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      const selectedArticle = articleOptions.find(item => item.variantId === articleFilter);
+      const articleLabel = selectedArticle ? `${selectedArticle.productName} ${selectedArticle.variantSize || ''}`.trim() : 'Tous les articles';
+      autoTable(doc, {
+        startY: 20,
+        body: [
+          ['Livraison du', startDate || 'début', 'au', endDate || 'sans limite', 'Article', articleLabel],
+          ['Quantité vendue', String(totalQuantity), 'Total vendu', formatDotMoney(totalAmount), 'DTF utilisé estimé', `${(dtfUsageRatio * 100).toLocaleString('fr-FR', { maximumFractionDigits: 2 })}%${hasDtfLengthData ? ` - ${dtfUsedLength.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} m` : ''}`],
+          ['Coût DTF estimé', formatDotMoney(dtfUsedCost), "Main-d'oeuvre estimée", formatDotMoney(laborTotal), 'Somme demandée', formatDotMoney(combinedTotal)],
+          ['Déjà associé aux ventes affichées', formatDotMoney(selectedPaid), 'Paiement non associé', formatDotMoney(unallocatedAmount), '', ''],
+        ].map(row => row.map(pdfText)),
+        theme: 'plain',
+        styles: { fontSize: 8, cellPadding: 2 },
+      });
+      const summaryEnd = (doc as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY;
+      autoTable(doc, {
+        startY: summaryEnd + 4,
+        head: [['Article', 'Statut commande', 'Date de livraison', 'Quantité', 'Prix unitaire', 'Total vendu', 'Règlement de la vente']],
+        body: sales.length ? sales.map(sale => [
+          `${sale.productName}${sale.variantSize ? ` - ${sale.variantSize}` : ''}`,
+          sale.orderStatus === 'paid' ? 'Payée' : sale.orderStatus === 'delivered' ? 'Livrée' : 'En attente payer',
+          sale.deliveryDate ? String(sale.deliveryDate).slice(0, 10) : '-',
+          String(sale.quantity), formatDotMoney(Number(sale.unitPrice || 0)), formatDotMoney(Number(sale.totalPrice || 0)),
+          Number(allocations[sale.id] || 0) >= saleDue(sale) - 0.005 && saleDue(sale) > 0 ? 'Réglée'
+            : Number(allocations[sale.id] || 0) > 0 ? `Partiel : ${formatDotMoney(allocations[sale.id])}`
+              : unallocatedAmount > 0.005 ? 'À identifier' : 'Non réglée',
+        ].map(pdfText)) : [['Aucune commande sur cette période pour cette facture', '', '', '', '', '', '']],
+        theme: 'grid',
+        headStyles: { fillColor: [84, 70, 156] },
+        styles: { fontSize: 8, cellPadding: 2 },
+      });
+      doc.save(`Ventes_${pdfFileName(invoice.invoiceNumber || 'sans_code')}.pdf`);
+    } catch (error) {
+      console.error('Erreur export PDF :', error);
+      enqueueSnackbar('Impossible de générer le PDF des ventes', { variant: 'error' });
+    }
+  };
+
+  return (
+    <Box sx={{ mt: 2, p: 2, bgcolor: '#F7F7FA', border: '1px solid #E4E1EE', borderRadius: 2 }}>
+      <Typography variant="subtitle1" fontWeight={700} sx={{ mb: 1.5 }}>
+        Articles vendus par période — {invoice.invoiceNumber || '(sans code)'}
+      </Typography>
+      <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1.5, mb: 1.5 }}>
+        <TextField
+          type="date"
+          label="Début livraison"
+          size="small"
+          value={startDate}
+          onChange={(event) => setStartDate(event.target.value)}
+          slotProps={{ inputLabel: { shrink: true } }}
+          sx={{ minWidth: 175 }}
+        />
+        <TextField
+          type="date"
+          label="Fin livraison"
+          size="small"
+          value={endDate}
+          onChange={(event) => setEndDate(event.target.value)}
+          slotProps={{ inputLabel: { shrink: true } }}
+          sx={{ minWidth: 175 }}
+        />
+        <TextField
+          select
+          size="small"
+          label="Article"
+          value={articleFilter}
+          onChange={(event) => setArticleFilter(event.target.value)}
+          sx={{ minWidth: 220 }}
+        >
+          <MenuItem value="">Tous les articles</MenuItem>
+          {articleOptions.map((sale) => (
+            <MenuItem key={sale.variantId} value={sale.variantId}>
+              {sale.productName}{sale.variantSize ? ` — ${sale.variantSize}` : ''}
+            </MenuItem>
+          ))}
+        </TextField>
+        <TextField
+          select
+          size="small"
+          label="Trier par"
+          value={sort}
+          onChange={(event) => setSort(event.target.value)}
+          sx={{ minWidth: 190 }}
+        >
+          <MenuItem value="article-asc">Article (A → Z)</MenuItem>
+          <MenuItem value="article-desc">Article (Z → A)</MenuItem>
+          <MenuItem value="date-asc">Livraison (ancienne → récente)</MenuItem>
+          <MenuItem value="date-desc">Livraison (récente → ancienne)</MenuItem>
+        </TextField>
+        <Box sx={{ flex: 1 }} />
+        <Chip label={`${totalQuantity} article(s) vendu(s)`} color="primary" variant="outlined" />
+      </Box>
+      {invalidAllocations ? (
+        <Alert severity="error" sx={{ mb: 1.5 }}>
+          Des ventes déjà réglées ont été modifiées ou supprimées. Vérifiez les paiements avant de continuer.
+        </Alert>
+      ) : unallocatedAmount > 0.005 ? (
+        <Alert severity="warning" sx={{ mb: 1.5 }}>
+          {formatDotMoney(unallocatedAmount)} déjà payé(s) ne sont pas encore associés à des ventes. Filtrez les ventes concernées, puis confirmez « Associer le paiement existant ». Aucun montant ne sera ajouté.
+        </Alert>
+      ) : null}
+      <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 1.25, mb: 1.5 }}>
+        <Box sx={{ p: 1.5, bgcolor: '#FFFFFF', border: '1px solid #E4E1EE', borderRadius: 1.5 }}>
+          <Typography variant="caption" color="text.secondary">Total vendu</Typography>
+          <Typography fontWeight={800}>{formatDotMoney(totalAmount)}</Typography>
+        </Box>
+        <Box sx={{ p: 1.5, bgcolor: '#FFFFFF', border: '1px solid #E4E1EE', borderRadius: 1.5 }}>
+          <Typography variant="caption" color="text.secondary">DTF utilisé estimé</Typography>
+          <Typography fontWeight={800}>
+            {hasDtfLengthData
+              ? `${dtfUsedLength.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} m — ${(dtfUsageRatio * 100).toLocaleString('fr-FR', { maximumFractionDigits: 2 })}%`
+              : `${(dtfUsageRatio * 100).toLocaleString('fr-FR', { maximumFractionDigits: 2 })}%`}
+          </Typography>
+          <Typography variant="caption" color="text.secondary">Coût estimé : {formatDotMoney(dtfUsedCost)}</Typography>
+        </Box>
+        <Box sx={{ p: 1.5, bgcolor: '#FFFFFF', border: '1px solid #E4E1EE', borderRadius: 1.5 }}>
+          <Typography variant="caption" color="text.secondary">Main-d’œuvre estimée ({totalQuantity} × {formatDotMoney(Number(invoice.laborUnitPrice || 0))})</Typography>
+          <Typography fontWeight={800}>{formatDotMoney(laborTotal)}</Typography>
+        </Box>
+        <Box sx={{ p: 1.5, bgcolor: '#54469C', color: '#FFFFFF', borderRadius: 1.5 }}>
+          <Typography variant="caption" sx={{ color: 'rgba(255,255,255,0.8)' }}>Somme demandée</Typography>
+          <Typography fontWeight={800}>{formatDotMoney(combinedTotal)}</Typography>
+          <Typography variant="caption" sx={{ color: 'rgba(255,255,255,0.8)' }}>Ventes + coût DTF consommé + main-d’œuvre</Typography>
+          <Typography variant="caption" display="block" sx={{ color: 'rgba(255,255,255,0.8)' }}>
+            Déjà associé aux ventes affichées : {formatDotMoney(selectedPaid)}
+          </Typography>
+          {unallocatedAmount > 0.005 && !invalidAllocations ? (
+            <Button
+              size="small"
+              variant="contained"
+              onClick={() => onPay(invoice, sales.map((sale) => sale.id), 'reconcileSales')}
+              disabled={isPaying || selectedUnpaid <= 0}
+              sx={{ mt: 1, bgcolor: '#FFFFFF', color: '#54469C', '&:hover': { bgcolor: '#F1EFFA' } }}
+            >
+              Associer le paiement existant
+            </Button>
+          ) : (
+            <Button
+              size="small"
+              variant="contained"
+              onClick={() => onPay(invoice, sales.map((sale) => sale.id), 'paySales')}
+              disabled={isPaying || payableAmount <= 0.005 || invalidAllocations}
+              startIcon={isPaying ? <CircularProgress size={16} color="inherit" /> : undefined}
+              sx={{ mt: 1, bgcolor: '#FFFFFF', color: '#54469C', '&:hover': { bgcolor: '#F1EFFA' } }}
+            >
+              {isPaying ? 'Enregistrement...' : `Payer ${formatDotMoney(payableAmount)}`}
+            </Button>
+          )}
+          {selectedUnpaid > remainingDue && remainingDue > 0 && (
+            <Typography variant="caption" display="block" sx={{ mt: 0.75, color: 'rgba(255,255,255,0.8)' }}>
+              Paiement limité au reste dû : {formatDotMoney(remainingDue)}
+            </Typography>
+          )}
+          {unallocatedAmount <= 0.005 && selectedUnpaid <= 0.005 && sales.length > 0 && (
+            <Typography variant="caption" display="block" sx={{ mt: 0.75, color: 'rgba(255,255,255,0.8)' }}>
+              Ces ventes sont déjà réglées.
+            </Typography>
+          )}
+          {remainingDue === 0 && (
+            <Typography variant="caption" display="block" sx={{ mt: 0.75, color: 'rgba(255,255,255,0.8)' }}>
+              Facture entièrement réglée
+            </Typography>
+          )}
+        </Box>
+      </Box>
+      <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1, flexWrap: 'wrap', mb: showSales ? 1.5 : 0 }}>
+        <Button size="small" variant="outlined" startIcon={<DownloadRoundedIcon />} onClick={exportSalesPdf}>
+          Exporter les ventes en PDF
+        </Button>
+        <Button size="small" variant={showSales ? 'outlined' : 'contained'} onClick={() => setShowSales((visible) => !visible)}>
+          {showSales ? 'Masquer les articles vendus' : 'Voir tous les articles vendus'}
+        </Button>
+      </Box>
+      {showSales && <TableContainer sx={{ border: '1px solid #E4E1EE', borderRadius: 1, overflowX: 'auto' }}>
+        <Table size="small" sx={{ minWidth: 760, '& .MuiTableCell-root': { border: '1px solid #E5E7EB' }, '& thead .MuiTableCell-root': { bgcolor: '#54469C', color: '#FFFFFF', fontWeight: 700, whiteSpace: 'nowrap' }, '& tbody .MuiTableRow-root:nth-of-type(even)': { bgcolor: '#F5F5F7' } }}>
+          <TableHead>
+            <TableRow>
+              <TableCell>Article</TableCell>
+              <TableCell>Statut commande</TableCell>
+              <TableCell>Date de livraison</TableCell>
+              <TableCell align="right">Quantité</TableCell>
+              <TableCell align="right">Prix unitaire</TableCell>
+              <TableCell align="right">Total vendu</TableCell>
+              <TableCell>Règlement de la vente</TableCell>
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {sales.map((sale) => (
+              <TableRow key={sale.id} hover>
+                <TableCell>{sale.productName}{sale.variantSize ? ` — ${sale.variantSize}` : ''}</TableCell>
+                <TableCell>
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    color={sale.orderStatus === 'paid' ? 'success' : sale.orderStatus === 'delivered' ? 'info' : 'warning'}
+                    label={sale.orderStatus === 'paid' ? 'Payée' : sale.orderStatus === 'delivered' ? 'Livrée' : 'En attente payer'}
+                  />
+                </TableCell>
+                <TableCell>{sale.deliveryDate ? new Date(`${String(sale.deliveryDate).slice(0, 10)}T12:00:00`).toLocaleDateString('fr-FR') : '-'}</TableCell>
+                <TableCell align="right">{sale.quantity}</TableCell>
+                <TableCell align="right">{formatDotMoney(Number(sale.unitPrice || 0))}</TableCell>
+                <TableCell align="right">{formatDotMoney(Number(sale.totalPrice || 0))}</TableCell>
+                <TableCell>
+                  {Number(allocations[sale.id] || 0) >= saleDue(sale) - 0.005 && saleDue(sale) > 0
+                    ? 'Réglée'
+                    : Number(allocations[sale.id] || 0) > 0
+                      ? `Partiel : ${formatDotMoney(allocations[sale.id])}`
+                      : unallocatedAmount > 0.005 ? 'À identifier' : 'Non réglée'}
+                </TableCell>
+              </TableRow>
+            ))}
+            {sales.length === 0 && (
+              <TableRow>
+                <TableCell colSpan={7} align="center">Aucune commande sur cette période pour cette facture</TableCell>
+              </TableRow>
+            )}
+          </TableBody>
+        </Table>
+      </TableContainer>}
+    </Box>
+  );
+});
+
 export default function ProductsPage() {
   const { enqueueSnackbar } = useSnackbar();
-  const { user, selectedUserId, startDataLoading, endDataLoading, setDataError } = useAuthStore();
+  const { user, selectedUserId, enterprises, startDataLoading, endDataLoading, setDataError } = useAuthStore();
+  const companyName = enterprises.find(e => e.id === selectedUserId)?.name || 'Entreprise';
   const [products, setProducts] = useState<Product[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
@@ -148,6 +652,101 @@ export default function ProductsPage() {
   const [sizeDialogOpen, setSizeDialogOpen] = useState(false);
   const [sizeDialogProduct, setSizeDialogProduct] = useState<Product | null>(null);
   const [specialOfferByProductId, setSpecialOfferByProductId] = useState<Record<string, SpecialOfferDetails>>({});
+  const [invoices, setInvoices] = useState<PurchaseInvoiceApi[]>([]);
+  const [exportingInvoiceId, setExportingInvoiceId] = useState<string | null>(null);
+  const [payingInvoiceId, setPayingInvoiceId] = useState<string | null>(null);
+
+  const handleExportOneInvoicePdf = async (inv: PurchaseInvoiceApi) => {
+    setExportingInvoiceId(inv.id);
+    try {
+      const invTotal = inv.items.reduce((s, it) => s + (it.totalCost || 0), 0);
+      const paidAmount = Number(inv.paidAmount || 0);
+      const isPaid = invTotal > 0 && paidAmount >= invTotal;
+      const status = isPaid ? 'Payé' : paidAmount > 0 ? 'Payer en cours' : 'Non payé';
+
+      const doc = new jsPDF({ orientation: 'landscape' });
+      doc.setFontSize(16);
+      doc.setFont('helvetica', 'bold');
+      doc.text(pdfText(companyName), 14, 15);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(14);
+      doc.text(pdfText(`Facture : ${inv.invoiceNumber || '(sans code)'}`), 14, 23);
+      doc.setFontSize(10);
+      const addedOn = (inv.invoiceDate || '').replace('T', ' ').slice(0, 16);
+      doc.text(pdfText(`Ajoutée le : ${addedOn || '-'}${inv.supplier ? ` - Fournisseur : ${inv.supplier}` : ''}`), 14, 30, { maxWidth: 265 });
+      doc.text(pdfText(`Statut : ${status} - Total : ${formatDotMoney(invTotal)} - Payé : ${formatDotMoney(paidAmount)} - Reste : ${formatDotMoney(Math.max(0, invTotal - paidAmount))}`), 14, 36, { maxWidth: 265 });
+
+      const tableData = inv.items.map((it) => {
+        const soldQty = Number(it.soldQuantity || 0);
+        const stockQty = Number(it.currentStock || 0);
+        return [
+          pdfText(`${it.productName}${it.category?.trim().toLowerCase() === 'print dtf' ? `\nDTF utilisé : ${Number(it.dtfUsedPercent || 0).toLocaleString('fr-FR', { maximumFractionDigits: 2 })}%${it.dtfTotalLengthMeters != null ? ` - ${Number(it.dtfUsedLengthMeters || 0).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} m / ${Number(it.dtfTotalLengthMeters).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} m` : ''}` : ''}`),
+          pdfText(it.variantSize || '-'),
+          pdfText(it.description || '-'),
+          String(it.quantity),
+          String(soldQty),
+          String(stockQty),
+          formatDotMoney(it.quantity * it.unitCost),
+          formatDotMoney(soldQty * it.unitCost),
+          formatDotMoney(stockQty * it.unitCost),
+          formatDotMoney(it.unitCost),
+          formatDotMoney(it.totalCost),
+        ];
+      });
+      const totalRow = [
+        'TOTAL', '-', '-',
+        formatDot(inv.items.reduce((s, it) => s + it.quantity, 0)),
+        formatDot(inv.items.reduce((s, it) => s + Number(it.soldQuantity || 0), 0)),
+        formatDot(inv.items.reduce((s, it) => s + Number(it.currentStock || 0), 0)),
+        formatDotMoney(inv.items.reduce((s, it) => s + it.quantity * it.unitCost, 0)),
+        formatDotMoney(inv.items.reduce((s, it) => s + Number(it.soldQuantity || 0) * it.unitCost, 0)),
+        formatDotMoney(inv.items.reduce((s, it) => s + Number(it.currentStock || 0) * it.unitCost, 0)),
+        '-',
+        formatDotMoney(invTotal),
+      ];
+
+      autoTable(doc, {
+        startY: 42,
+        head: [[
+          'Produit', 'Variante', 'Description',
+          'Qté entrée', 'Qté vendue', 'Stock actuel',
+          'Valeur stock entré', 'Valeur stock vendu', 'Valeur stock actuel',
+          'Prix unitaire', 'Montant HT',
+        ]],
+        body: tableData,
+        foot: [totalRow],
+        theme: 'grid',
+        headStyles: { fillColor: [84, 70, 156], fontSize: 7 },
+        footStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'bold', fontSize: 7 },
+        bodyStyles: { fontSize: 7 },
+      });
+
+      const laborTotal = inv.items
+        .filter(item => ['vetement', 'vetements'].includes(String(item.category || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase()))
+        .reduce((sum, item) => sum + Number(item.quantity || 0) * Number(inv.laborUnitPrice || 0), 0);
+      const tableEnd = (doc as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY;
+      autoTable(doc, {
+        startY: tableEnd + 5,
+        margin: { left: 165, right: 14 },
+        body: [
+          ['Sous-total', formatDotMoney(invTotal)],
+          ["Total main-d'oeuvre (hors facture)", formatDotMoney(laborTotal)],
+          ['Déjà payé', formatDotMoney(paidAmount)],
+          ['Reste à payer', formatDotMoney(Math.max(0, invTotal - paidAmount))],
+          ['TOTAL FACTURE', formatDotMoney(invTotal)],
+        ].map(row => row.map(pdfText)),
+        theme: 'plain',
+        styles: { fontSize: 9, cellPadding: 2 },
+        columnStyles: { 1: { halign: 'right' } },
+      });
+      doc.save(`Stock_${pdfFileName(inv.invoiceNumber || 'sans_code')}.pdf`);
+    } catch (error) {
+      console.error('Export error:', error);
+      enqueueSnackbar('Impossible de générer le PDF du stock', { variant: 'error' });
+    } finally {
+      setExportingInvoiceId(null);
+    }
+  };
   const [tabIndex, setTabIndex] = useState(0);
 
   const getErrorMessage = useCallback((error: unknown, fallback: string) => {
@@ -188,6 +787,48 @@ export default function ProductsPage() {
   }, [debouncedSearch, filterCategory, page, rowsPerPage, enqueueSnackbar, selectedUserId, startDataLoading, endDataLoading, setDataError, getErrorMessage]);
 
   useEffect(() => { fetchProducts(); }, [fetchProducts]);
+
+  // Factures d'achat pour l'onglet "Produits par facture"
+  useEffect(() => {
+    if (!selectedUserId) return;
+    let cancelled = false;
+    fetch(`/api/purchase-invoices?userId=${selectedUserId}`)
+      .then((r) => r.json())
+      .then((d) => { if (!cancelled) setInvoices(Array.isArray(d.invoices) ? d.invoices : []); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [selectedUserId]);
+
+  const handleInvoicePayment = async (invoice: PurchaseInvoiceApi, saleIds: string[], action: 'paySales' | 'reconcileSales') => {
+    if (!selectedUserId || saleIds.length === 0 || payingInvoiceId) return;
+    if (action === 'reconcileSales' && !window.confirm(
+      'Confirmez-vous que les ventes affichées correspondent au paiement déjà enregistré ? Cette opération n’ajoute aucun nouveau paiement.'
+    )) return;
+    setPayingInvoiceId(invoice.id);
+    try {
+      const response = await fetch('/api/purchase-invoices', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: invoice.id, userId: selectedUserId, action, saleIds }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Erreur lors de l’enregistrement du paiement');
+
+      setInvoices((current) => current.map((item) => item.id === invoice.id
+        ? { ...item, paidAmount: Number(result.paidAmount || 0), paid: Number(result.paid || 0), salePaymentAllocations: result.salePaymentAllocations }
+        : item));
+      enqueueSnackbar(
+        action === 'reconcileSales'
+          ? `${formatDotMoney(Number(result.allocated || 0))} du paiement existant associé aux ventes sélectionnées.`
+          : `${formatDotMoney(Number(result.allocated || 0))} ajouté à « Déjà payé » sur la facture.`,
+        { variant: 'success' },
+      );
+    } catch (error) {
+      enqueueSnackbar(getErrorMessage(error, 'Erreur lors de l’enregistrement du paiement'), { variant: 'error' });
+    } finally {
+      setPayingInvoiceId(null);
+    }
+  };
 
   const resetForm = () => {
     setName(''); setDescription(''); setCategory(''); setImageUrl('');
@@ -355,6 +996,85 @@ export default function ProductsPage() {
     return map;
   }, [products]);
 
+  const dtfUsageByProduct = useMemo(() => {
+    const usageTotals = new Map<string, {
+      weightedPercent: number;
+      weight: number;
+      usedLengthMeters: number;
+      totalLengthMeters: number;
+      hasLengthData: boolean;
+    }>();
+
+    for (const invoice of invoices) {
+      for (const item of invoice.items) {
+        if (item.category?.trim().toLowerCase() !== 'print dtf' || !item.productId) continue;
+        const totalLength = Number(item.dtfTotalLengthMeters || 0);
+        const usedLength = Number(item.dtfUsedLengthMeters || 0);
+        const weight = totalLength > 0 ? totalLength : Number(item.quantity || 0);
+        const totals = usageTotals.get(item.productId) || {
+          weightedPercent: 0,
+          weight: 0,
+          usedLengthMeters: 0,
+          totalLengthMeters: 0,
+          hasLengthData: true,
+        };
+        totals.weightedPercent += Number(item.dtfUsedPercent || 0) * weight;
+        totals.weight += weight;
+        if (totalLength > 0) {
+          totals.usedLengthMeters += usedLength;
+          totals.totalLengthMeters += totalLength;
+        } else {
+          totals.hasLengthData = false;
+        }
+        usageTotals.set(item.productId, totals);
+      }
+    }
+
+    return new Map(Array.from(usageTotals, ([productId, totals]) => [productId, {
+      percentage: totals.weight > 0 ? totals.weightedPercent / totals.weight : 0,
+      usedLengthMeters: totals.usedLengthMeters,
+      totalLengthMeters: totals.totalLengthMeters,
+      hasLengthData: totals.hasLengthData,
+    }]));
+  }, [invoices]);
+
+  const productsByInvoice = useMemo(() => {
+    const productById = new Map(products.map((product) => [product.id, product]));
+    const invoiceProductIds = new Set<string>();
+    const groups: Array<{
+      id: string;
+      invoiceNumber: string;
+      supplier: string;
+      products: Array<{ product: Product; totalStock: number | null }>;
+    }> = invoices.map((invoice) => {
+      const productIds = Array.from(new Set(invoice.items.map((item) => item.productId).filter(Boolean)));
+      productIds.forEach((productId) => invoiceProductIds.add(productId));
+      return {
+        id: invoice.id,
+        invoiceNumber: invoice.invoiceNumber?.trim() || 'Facture sans numéro',
+        supplier: invoice.supplier,
+        products: productIds.flatMap((productId) => {
+          const product = productById.get(productId);
+          if (!product) return [];
+          const totalStock = invoice.items
+            .filter((item) => item.productId === productId)
+            .reduce((sum, item) => sum + Number(item.currentStock || 0), 0);
+          return [{ product, totalStock }];
+        }),
+      };
+    }).filter((group) => group.products.length > 0);
+    const unassignedProducts = products.filter((product) => !invoiceProductIds.has(product.id));
+    if (unassignedProducts.length > 0) {
+      groups.push({
+        id: 'unassigned',
+        invoiceNumber: 'Sans facture',
+        supplier: '',
+        products: unassignedProducts.map((product) => ({ product, totalStock: null })),
+      });
+    }
+    return groups;
+  }, [invoices, products]);
+
   return (
     <Box sx={{ display: 'flex', height: '100vh', bgcolor: 'background.default', overflow: 'hidden' }}>
       <Sidebar />
@@ -364,7 +1084,7 @@ export default function ProductsPage() {
         <Box sx={{ borderBottom: 1, borderColor: 'divider', px: 3, pt: 1, bgcolor: 'background.paper' }}>
           <Tabs value={tabIndex} onChange={(e, v) => setTabIndex(v)}>
             <Tab label="Liste des produits" />
-            <Tab label="Statistiques" />
+            <Tab label="Produits par facture" />
           </Tabs>
         </Box>
 
@@ -418,27 +1138,39 @@ export default function ProductsPage() {
                     <TableCell>Produit</TableCell>
                     <TableCell>Catégorie</TableCell>
                     <TableCell align="center">Tailles</TableCell>
-                    <TableCell align="center">Stock total</TableCell>
+                    <TableCell align="center">Stock facture</TableCell>
                     <TableCell align="right">Prix à partir de</TableCell>
                     <TableCell align="center">Actions</TableCell>
                   </TableRow>
                 </TableHead>
                 <TableBody>
-                  {products.map((product) => {
-                    const stats = productStats.get(product.id) || { totalStock: 0, minPrice: 0, variantCount: 0 };
-                    return (
-                      <ProductRow
-                        key={product.id}
-                        product={product}
-                        totalStock={stats.totalStock}
-                        minPrice={stats.minPrice}
-                        variantCount={stats.variantCount}
-                        onEdit={openEdit}
-                        onViewSizes={(p) => { setSizeDialogProduct(p); setSizeDialogOpen(true); }}
-                        onDelete={(p) => { setProductToDelete(p); setDeleteDialogOpen(true); }}
-                      />
-                    );
-                  })}
+                  {productsByInvoice.flatMap((invoiceGroup) => [
+                    <TableRow key={`invoice-${invoiceGroup.id}`}>
+                      <TableCell colSpan={6} sx={{ bgcolor: 'action.hover', py: 1 }}>
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                          <Typography variant="subtitle2" fontWeight={700}>{invoiceGroup.invoiceNumber}</Typography>
+                          {invoiceGroup.supplier && <Chip size="small" variant="outlined" label={`Fournisseur : ${invoiceGroup.supplier}`} />}
+                          <Typography variant="caption" color="text.secondary">{invoiceGroup.products.length} produit(s)</Typography>
+                        </Box>
+                      </TableCell>
+                    </TableRow>,
+                    ...invoiceGroup.products.map(({ product, totalStock: invoiceStock }) => {
+                      const stats = productStats.get(product.id) || { totalStock: 0, minPrice: 0, variantCount: 0 };
+                      return (
+                        <ProductRow
+                          key={`${invoiceGroup.id}-${product.id}`}
+                          product={product}
+                          totalStock={invoiceStock ?? stats.totalStock}
+                          minPrice={stats.minPrice}
+                          variantCount={stats.variantCount}
+                          dtfUsage={dtfUsageByProduct.get(product.id)}
+                          onEdit={openEdit}
+                          onViewSizes={(p) => { setSizeDialogProduct(p); setSizeDialogOpen(true); }}
+                          onDelete={(p) => { setProductToDelete(p); setDeleteDialogOpen(true); }}
+                        />
+                      );
+                    }),
+                  ])}
                   {products.length === 0 && !loading && (
                     <TableRow><TableCell colSpan={6} align="center" sx={{ py: 6 }}>
                       <Inventory sx={{ fontSize: 48, color: 'text.secondary', mb: 1 }} />
@@ -456,7 +1188,235 @@ export default function ProductsPage() {
           </Box>
           )}
 
-          {tabIndex === 1 && <StockStatistics />}
+          {tabIndex === 1 && (
+            <Box sx={{ p: 3 }}>
+              <Typography variant="h6" fontWeight={700} sx={{ mb: 2 }}>
+                Produits par facture
+              </Typography>
+              <CashSalesComparison key={selectedUserId || ''} userId={selectedUserId || ''} />
+              {(() => {
+                let paidCount = 0, paidValue = 0, unpaidCount = 0, unpaidValue = 0, totalRemaining = 0;
+                for (const inv of invoices) {
+                  const invTotal = inv.items.reduce((s, it) => s + (it.totalCost || 0), 0);
+                  const paidAmount = Number(inv.paidAmount || 0);
+                  const remaining = Math.max(0, invTotal - paidAmount);
+                  if (invTotal > 0 && paidAmount >= invTotal) {
+                    paidCount += 1;
+                    paidValue += invTotal;
+                  } else {
+                    unpaidCount += 1;
+                    unpaidValue += invTotal;
+                  }
+                  totalRemaining += remaining;
+                }
+                const stats = [
+                  { label: 'Factures payées', count: paidCount, value: paidValue, color: 'success.main' },
+                  { label: 'Factures non payées', count: unpaidCount, value: unpaidValue, color: 'warning.main' },
+                  { label: 'Total reste à payer', count: null, value: totalRemaining, color: 'error.main' },
+                ];
+                return (
+                  <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2, mb: 3 }}>
+                    {stats.map((s) => (
+                      <Card key={s.label} sx={{ flex: '1 1 220px', border: '1px solid', borderColor: 'divider', boxShadow: 'none' }}>
+                        <CardContent sx={{ py: 2 }}>
+                          <Typography variant="body2" color="text.secondary" fontWeight={700}>{s.label}</Typography>
+                          <Typography variant="h6" fontWeight={900} sx={{ color: s.color }}>{formatDotMoney(s.value)}</Typography>
+                          {s.count !== null && (
+                            <Chip size="small" label={`${s.count} facture${s.count > 1 ? 's' : ''}`} sx={{ mt: 0.5 }} />
+                          )}
+                        </CardContent>
+                      </Card>
+                    ))}
+                  </Box>
+                );
+              })()}
+              {invoices.map((inv) => {
+                const invTotal = inv.items.reduce((sum, item) => sum + Number(item.totalCost || 0), 0);
+                const columnTotals = inv.items.reduce((totals, item) => {
+                  const soldQuantity = Number(item.soldQuantity || 0);
+                  const currentStock = Number(item.currentStock || 0);
+                  return {
+                    enteredQuantity: totals.enteredQuantity + Number(item.quantity || 0),
+                    soldQuantity: totals.soldQuantity + soldQuantity,
+                    currentStock: totals.currentStock + currentStock,
+                    entryValue: totals.entryValue + Number(item.quantity || 0) * Number(item.unitCost || 0),
+                    soldValue: totals.soldValue + soldQuantity * Number(item.unitCost || 0),
+                    currentValue: totals.currentValue + currentStock * Number(item.unitCost || 0),
+                  };
+                }, { enteredQuantity: 0, soldQuantity: 0, currentStock: 0, entryValue: 0, soldValue: 0, currentValue: 0 });
+                const laborTotal = inv.items
+                  .filter((item) => ['vetement', 'vetements'].includes(String(item.category || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase()))
+                  .reduce((sum, item) => sum + Number(item.quantity || 0) * Number(inv.laborUnitPrice || 0), 0);
+                const paidAmount = Number(inv.paidAmount || 0);
+                const isPaid = invTotal > 0 && paidAmount >= invTotal;
+                const status = isPaid ? 'Payé' : paidAmount > 0 ? 'Payer en cours' : 'Non payé';
+                const statusColor: 'success' | 'info' | 'warning' = isPaid ? 'success' : paidAmount > 0 ? 'info' : 'warning';
+                const addedOn = (inv.invoiceDate || '').replace('T', ' ').slice(0, 16);
+                return (
+                  <Card key={inv.id} sx={{ mb: 3, border: '1px solid', borderColor: '#E5E1EF', boxShadow: '0 8px 24px rgba(39,31,72,0.08)', overflow: 'hidden' }}>
+                    <CardContent>
+                      <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1.5, mb: 1.5 }}>
+                        <Typography variant="subtitle1" fontWeight={700}>
+                          {inv.invoiceNumber || '(sans code)'}
+                        </Typography>
+                        <Typography variant="body2" color="text.secondary">
+                          {addedOn ? `ajoutée le ${addedOn}` : ''}{inv.supplier ? ` — Fournisseur : ${inv.supplier}` : ''}
+                        </Typography>
+                        <Chip size="small" color={statusColor} label={status} />
+                        <IconButton
+                          size="small"
+                          title="Exporter le stock de cette facture en PDF"
+                          aria-label="Exporter le stock de cette facture en PDF"
+                          onClick={() => handleExportOneInvoicePdf(inv)}
+                          disabled={exportingInvoiceId === inv.id}
+                        >
+                          {exportingInvoiceId === inv.id
+                            ? <CircularProgress size={18} />
+                            : <DownloadRoundedIcon sx={{ fontSize: 20 }} />}
+                        </IconButton>
+                        <Box sx={{ flex: 1 }} />
+                        <Typography variant="body2">
+                          Total : <strong>{formatDotMoney(invTotal)}</strong>
+                          {' '}— Payé : {formatDotMoney(paidAmount)}
+                          {!isPaid ? ` — Reste : ${formatDotMoney(invTotal - paidAmount)}` : ''}
+                        </Typography>
+                      </Box>
+                      <TableContainer sx={{ border: '1px solid #E4E1EE', borderRadius: 2, overflowX: 'auto' }}>
+                        <Table
+                          size="small"
+                          sx={{
+                            width: '100%',
+                            minWidth: 1400,
+                            tableLayout: 'fixed',
+                            borderCollapse: 'separate',
+                            borderSpacing: 0,
+                            '& .MuiTableCell-root': { borderBottom: '1px solid #E5E7EB', borderRight: '1px solid #E5E7EB', px: 1.25, py: 1.25 },
+                            '& .MuiTableCell-root:last-child': { borderRight: 0 },
+                            '& thead .MuiTableCell-root': { bgcolor: '#54469C', color: '#FFFFFF', fontWeight: 700, borderColor: 'rgba(255,255,255,0.2)', whiteSpace: 'nowrap', fontSize: '0.7rem', lineHeight: 1.35 },
+                            '& tbody .MuiTableCell-root:nth-of-type(n+4)': { whiteSpace: 'nowrap' },
+                            '& tbody .MuiTableRow-root:nth-of-type(even)': { bgcolor: '#F5F5F7' },
+                            '& tbody .MuiTableRow-root:hover': { bgcolor: '#EEECF7' },
+                          }}
+                        >
+                          <colgroup>
+                            <col style={{ width: 165 }} />
+                            <col style={{ width: 100 }} />
+                            <col style={{ width: 135 }} />
+                            <col style={{ width: 90 }} />
+                            <col style={{ width: 90 }} />
+                            <col style={{ width: 105 }} />
+                            <col style={{ width: 155 }} />
+                            <col style={{ width: 155 }} />
+                            <col style={{ width: 155 }} />
+                            <col style={{ width: 125 }} />
+                            <col style={{ width: 125 }} />
+                          </colgroup>
+                          <TableHead>
+                            <TableRow>
+                              <TableCell>Produit</TableCell>
+                              <TableCell>Variante</TableCell>
+                              <TableCell>Description</TableCell>
+                              <TableCell align="right">Entrée</TableCell>
+                              <TableCell align="right">Vendue</TableCell>
+                              <TableCell align="right">Stock actuel</TableCell>
+                              <TableCell align="right">Valeur entrée</TableCell>
+                              <TableCell align="right">Valeur vendue</TableCell>
+                              <TableCell align="right">Valeur actuelle</TableCell>
+                              <TableCell align="right">Prix unitaire</TableCell>
+                              <TableCell align="right">Montant HT</TableCell>
+                            </TableRow>
+                          </TableHead>
+                          <TableBody>
+                            {inv.items.map((it) => {
+                              const soldQty = Number(it.soldQuantity || 0);
+                              const stockQty = Number(it.currentStock || 0);
+                              return (
+                                <TableRow key={it.id}>
+                                  <TableCell>
+                                    {it.productName}
+                                    {it.category?.trim().toLowerCase() === 'print dtf' && (
+                                      <Typography variant="caption" display="block" color="text.secondary">
+                                        DTF utilisé : {Number(it.dtfUsedPercent || 0).toLocaleString('fr-FR', { maximumFractionDigits: 2 })}%
+                                        {it.dtfTotalLengthMeters != null && ` — ${Number(it.dtfUsedLengthMeters || 0).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} m / ${Number(it.dtfTotalLengthMeters).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} m`}
+                                      </Typography>
+                                    )}
+                                  </TableCell>
+                                  <TableCell>{it.variantSize || '-'}</TableCell>
+                                  <TableCell>{it.description || '-'}</TableCell>
+                                  <TableCell align="right">{it.quantity}</TableCell>
+                                  <TableCell align="right">{soldQty}</TableCell>
+                                  <TableCell align="right">{stockQty}</TableCell>
+                                  <TableCell align="right">{formatDotMoney(it.quantity * it.unitCost)}</TableCell>
+                                  <TableCell align="right">{formatDotMoney(soldQty * it.unitCost)}</TableCell>
+                                  <TableCell align="right">{formatDotMoney(stockQty * it.unitCost)}</TableCell>
+                                  <TableCell align="right">{formatDotMoney(it.unitCost)}</TableCell>
+                                  <TableCell align="right">{formatDotMoney(it.totalCost)}</TableCell>
+                                </TableRow>
+                              );
+                            })}
+                            {inv.items.length > 0 && (
+                              <TableRow sx={{ bgcolor: '#EEECF7', '& .MuiTableCell-root': { fontWeight: 800, borderTop: '2px solid #54469C' } }}>
+                                <TableCell>TOTAL</TableCell>
+                                <TableCell>—</TableCell>
+                                <TableCell>—</TableCell>
+                                <TableCell align="right">{formatDot(columnTotals.enteredQuantity)}</TableCell>
+                                <TableCell align="right">{formatDot(columnTotals.soldQuantity)}</TableCell>
+                                <TableCell align="right">{formatDot(columnTotals.currentStock)}</TableCell>
+                                <TableCell align="right">{formatDotMoney(columnTotals.entryValue)}</TableCell>
+                                <TableCell align="right">{formatDotMoney(columnTotals.soldValue)}</TableCell>
+                                <TableCell align="right">{formatDotMoney(columnTotals.currentValue)}</TableCell>
+                                <TableCell align="right">—</TableCell>
+                                <TableCell align="right">{formatDotMoney(invTotal)}</TableCell>
+                              </TableRow>
+                            )}
+                            {inv.items.length === 0 && (
+                              <TableRow>
+                                <TableCell colSpan={11} align="center">
+                                  <Typography color="text.secondary">Aucun article sur cette facture</Typography>
+                                </TableCell>
+                              </TableRow>
+                            )}
+                          </TableBody>
+                        </Table>
+                      </TableContainer>
+                      <InvoiceSalesReport
+                        invoice={inv}
+                        onPay={handleInvoicePayment}
+                        isPaying={payingInvoiceId === inv.id}
+                      />
+                      <Box sx={{ display: 'flex', justifyContent: 'flex-end', py: 2 }}>
+                        <Box sx={{ width: 'min(100%, 460px)', display: 'flex', flexDirection: 'column', gap: 1.25 }}>
+                          <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2 }}>
+                            <Typography color="text.secondary">Sous-total</Typography>
+                            <Typography fontWeight={700}>{formatDotMoney(invTotal)}</Typography>
+                          </Box>
+                          <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2 }}>
+                            <Typography color="text.secondary">Total main-d’œuvre (hors facture)</Typography>
+                            <Typography fontWeight={700}>{formatDotMoney(laborTotal)}</Typography>
+                          </Box>
+                          <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2 }}>
+                            <Typography color="text.secondary">Déjà payé</Typography>
+                            <Typography fontWeight={700}>{formatDotMoney(paidAmount)}</Typography>
+                          </Box>
+                          <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2 }}>
+                            <Typography color="text.secondary">Reste à payer</Typography>
+                            <Typography fontWeight={700}>{formatDotMoney(Math.max(0, invTotal - paidAmount))}</Typography>
+                          </Box>
+                          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 2, mt: 0.5, p: 1.5, borderRadius: 1.5, bgcolor: '#54469C', color: '#FFFFFF' }}>
+                            <Typography fontWeight={700}>TOTAL FACTURE</Typography>
+                            <Typography fontWeight={800}>{formatDotMoney(invTotal)}</Typography>
+                          </Box>
+                        </Box>
+                      </Box>
+                    </CardContent>
+                  </Card>
+                );
+              })}
+              {invoices.length === 0 && !loading && (
+                <Typography color="text.secondary">Aucune facture enregistrée</Typography>
+              )}
+            </Box>
+          )}
         </Box>
 
         {/* Edit Dialog */}
@@ -515,8 +1475,10 @@ export default function ProductsPage() {
                     <TextField label="Taille" value={variant.size} onChange={(e) => updateVariant(index, 'size', e.target.value)} size="small" sx={{ flex: 1 }} disabled />
                     <TextField label="Couleur" value={variant.color} onChange={(e) => updateVariant(index, 'color', e.target.value)} size="small" sx={{ flex: 1 }} disabled />
                     <TextField label="Valeur Envoyée" type="number" value={variant.purchasePrice} size="small" sx={{ flex: 1 }} disabled />
-                    <TextField label="Prix à revendre" type="number" value={variant.price} onChange={(e) => updateVariant(index, 'price', parseFloat(e.target.value) || 0)} size="small" sx={{ flex: 1 }} />
-                    <TextField label="Stock" type="number" value={variant.stock} onChange={(e) => updateVariant(index, 'stock', parseInt(e.target.value) || 0)} size="small" sx={{ width: 90 }} disabled />
+                    {editingProduct?.category?.trim().toLowerCase() !== 'print dtf' && (
+                      <TextField label="Prix à revendre" type="number" value={variant.price} onChange={(e) => updateVariant(index, 'price', parseFloat(e.target.value) || 0)} size="small" sx={{ flex: 1 }} />
+                    )}
+                    <TextField label="Stock" type="number" value={variant.stock} size="small" sx={{ width: 90 }} disabled />
                     <TextField label="Code" value={variant.sku} onChange={(e) => updateVariant(index, 'sku', e.target.value)} size="small" sx={{ flex: 1 }} disabled />
                   </Box>
                 ))}

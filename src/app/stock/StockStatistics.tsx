@@ -27,6 +27,7 @@ import {
   Grid,
   IconButton,
   LinearProgress,
+  MenuItem,
   Stack,
   Table,
   TableBody,
@@ -34,16 +35,36 @@ import {
   TableContainer,
   TableHead,
   TableRow,
+  TextField,
   Typography,
   useTheme,
 } from '@mui/material';
 import { Fragment, useEffect, useMemo, useState } from 'react';
 
+interface InvoiceItemOption {
+  id: string;
+  productName: string;
+  variantSize: string;
+  quantity: number;
+  unitCost: number;
+  totalCost: number;
+}
+
+interface InvoiceOption {
+  id: string;
+  invoiceNumber: string;
+  invoiceDate: string;
+  supplier: string;
+  total: number;
+  paidAmount: number;
+  items: InvoiceItemOption[];
+  status: string;
+}
+
 interface VariantStats {
   variantId: string;
   variantSize: string;
   variantColor: string;
-  variantCodes: string;
   initialQuantity: number;
   initialPurchaseValue: number;
   initialResaleValue: number;
@@ -52,10 +73,12 @@ interface VariantStats {
   currentStockPurchaseValue: number;
   soldQuantity: number;
   soldValue: number;
-  soldCodes: string[];
   pendingQuantity: number;
   pendingValue: number;
-  pendingCodes: string[];
+  confirmedQuantity: number;
+  confirmedValue: number;
+  notSoldQuantity: number;
+  notSoldValue: number;
 }
 
 interface ProductStats {
@@ -71,6 +94,10 @@ interface ProductStats {
   soldValue: number;
   pendingQuantity: number;
   pendingValue: number;
+  confirmedQuantity: number;
+  confirmedValue: number;
+  notSoldQuantity: number;
+  notSoldValue: number;
   variants?: VariantStats[];
 }
 
@@ -139,55 +166,6 @@ function StatCard({
   );
 }
 
-function CodeGroup({
-  title,
-  codes,
-  emptyLabel,
-  color,
-  variant,
-}: {
-  title: string;
-  codes: string[];
-  emptyLabel: string;
-  color: 'primary' | 'success' | 'warning';
-  variant?: 'filled' | 'outlined';
-}) {
-  return (
-    <Box
-      sx={{
-        p: 1.5,
-        borderRadius: 0,
-        bgcolor: (theme) => alpha(theme.palette[color].main, 0.06),
-        border: '1px solid',
-        borderColor: (theme) => alpha(theme.palette[color].main, 0.16),
-        minHeight: 84,
-      }}
-    >
-      <Typography variant="caption" sx={{ display: 'block', mb: 1, fontWeight: 800, color: 'text.secondary' }}>
-        {title}
-      </Typography>
-      <Stack direction="row" flexWrap="wrap" gap={0.75}>
-        {codes.length > 0 ? (
-          codes.map((code, index) => (
-            <Chip
-              key={`${title}-${index}-${code}`}
-              label={code}
-              size="small"
-              color={color}
-              variant={variant || 'filled'}
-              sx={{ fontWeight: 700, borderRadius: 0 }}
-            />
-          ))
-        ) : (
-          <Typography variant="body2" color="text.secondary">
-            {emptyLabel}
-          </Typography>
-        )}
-      </Stack>
-    </Box>
-  );
-}
-
 function Row({ row, forceExpandAll }: { row: ProductStats, forceExpandAll?: boolean }) {
   const theme = useTheme();
   const [open, setOpen] = useState(false);
@@ -238,50 +216,55 @@ function Row({ row, forceExpandAll }: { row: ProductStats, forceExpandAll?: bool
             </Stack>
           </Stack>
         </TableCell>
-        <TableCell align="right" sx={{ borderRight: '1px solid', borderColor: 'divider' }}>
+        <TableCell align="right" sx={{ bgcolor: alpha('#7c3aed', 0.05), borderRight: '1px solid', borderColor: 'divider' }}>
           <Typography sx={{ fontWeight: 700, color: 'secondary.main', fontSize: '0.875rem' }}>
             {formatMoney(row.initialPurchaseValue)}
           </Typography>
         </TableCell>
-        <TableCell align="center" sx={{ borderRight: '1px solid', borderColor: 'divider' }}>
-          <Chip label={formatQty(row.initialQuantity)} color="secondary" variant="outlined" sx={{ fontWeight: 700, height: 22, borderRadius: 0 }} />
-        </TableCell>
-        <TableCell align="right" sx={{ borderRight: '1px solid', borderColor: 'divider' }}>
+        <TableCell align="right" sx={{ bgcolor: alpha('#2563eb', 0.06), borderRight: '1px solid', borderColor: 'divider' }}>
           <Typography sx={{ fontWeight: 700, color: 'primary.main', fontSize: '0.875rem' }}>
             {formatMoney(row.currentStockValue)}
           </Typography>
         </TableCell>
-        <TableCell align="center" sx={{ borderRight: '1px solid', borderColor: 'divider' }}>
+        <TableCell align="center" sx={{ bgcolor: alpha('#2563eb', 0.06), borderRight: '1px solid', borderColor: 'divider' }}>
           <Chip label={formatQty(row.currentStock)} color="primary" variant="outlined" sx={{ fontWeight: 700, height: 22, borderRadius: 0 }} />
         </TableCell>
-        <TableCell align="right" sx={{ borderRight: '1px solid', borderColor: 'divider' }}>
+        <TableCell align="right" sx={{ bgcolor: alpha('#16a34a', 0.06), borderRight: '1px solid', borderColor: 'divider' }}>
           <Typography sx={{ fontWeight: 700, color: 'success.main', fontSize: '0.875rem' }}>
             {formatMoney(row.soldValue)}
           </Typography>
         </TableCell>
-        <TableCell align="center" sx={{ borderRight: '1px solid', borderColor: 'divider' }}>
+        <TableCell align="center" sx={{ bgcolor: alpha('#16a34a', 0.06), borderRight: '1px solid', borderColor: 'divider' }}>
           <Chip label={formatQty(row.soldQuantity)} color="success" sx={{ fontWeight: 700, height: 22, borderRadius: 0, '& .MuiChip-label': { color: '#ffffff' } }} />
         </TableCell>
-        <TableCell align="right" sx={{ borderRight: '1px solid', borderColor: 'divider' }}>
+        <TableCell align="right" sx={{ bgcolor: alpha('#ea580c', 0.05), borderRight: '1px solid', borderColor: 'divider' }}>
           <Typography sx={{ fontWeight: 700, color: 'warning.dark', fontSize: '0.875rem' }}>
             {formatMoney(row.pendingValue)}
           </Typography>
         </TableCell>
-        <TableCell align="center" sx={{ borderRight: '1px solid', borderColor: 'divider' }}>
+        <TableCell align="center" sx={{ bgcolor: alpha('#ea580c', 0.05), borderRight: '1px solid', borderColor: 'divider' }}>
           <Chip label={formatQty(row.pendingQuantity)} color="warning" sx={{ fontWeight: 700, height: 22, borderRadius: 0, '& .MuiChip-label': { color: '#ffffff' } }} />
         </TableCell>
-        <TableCell align="right" sx={{ borderRight: '1px solid', borderColor: 'divider' }}>
-          <Typography sx={{ fontWeight: 700, color: 'error.main', fontSize: '0.875rem' }}>
-            {formatMoney(row.currentStockValue)}
+        <TableCell align="right" sx={{ bgcolor: alpha('#0d9488', 0.06), borderRight: '1px solid', borderColor: 'divider' }}>
+          <Typography sx={{ fontWeight: 700, color: '#0d9488', fontSize: '0.875rem' }}>
+            {formatMoney(row.confirmedValue || 0)}
           </Typography>
         </TableCell>
-        <TableCell align="center">
-          <Chip label={formatQty(row.currentStock)} color="error" sx={{ fontWeight: 700, height: 22, borderRadius: 0, '& .MuiChip-label': { color: '#ffffff' } }} />
+        <TableCell align="center" sx={{ bgcolor: alpha('#0d9488', 0.06), borderRight: '1px solid', borderColor: 'divider' }}>
+          <Chip label={formatQty(row.confirmedQuantity || 0)} sx={{ fontWeight: 700, height: 22, borderRadius: 0, bgcolor: '#0d9488', color: '#ffffff' }} />
+        </TableCell>
+        <TableCell align="right" sx={{ bgcolor: alpha('#dc2626', 0.05), borderRight: '1px solid', borderColor: 'divider' }}>
+          <Typography sx={{ fontWeight: 700, color: 'error.main', fontSize: '0.875rem' }}>
+            {formatMoney(row.notSoldValue ?? row.currentStockValue)}
+          </Typography>
+        </TableCell>
+        <TableCell align="center" sx={{ bgcolor: alpha('#dc2626', 0.05) }}>
+          <Chip label={formatQty(row.notSoldQuantity ?? row.currentStock)} color="error" sx={{ fontWeight: 700, height: 22, borderRadius: 0, '& .MuiChip-label': { color: '#ffffff' } }} />
         </TableCell>
       </TableRow>
 
       <TableRow>
-        <TableCell sx={{ py: 0, borderBottom: `1px solid ${theme.palette.divider}` }} colSpan={11}>
+        <TableCell sx={{ py: 0, borderBottom: `1px solid ${theme.palette.divider}` }} colSpan={13}>
           <Collapse in={isActuallyOpen} timeout="auto" unmountOnExit>
             <Box
               sx={{
@@ -301,10 +284,10 @@ function Row({ row, forceExpandAll }: { row: ProductStats, forceExpandAll?: bool
               >
                 <Box>
                   <Typography variant="subtitle1" sx={{ fontWeight: 800 }}>
-                    Détail intelligent des variantes
+                    Détail des variantes
                   </Typography>
                   <Typography variant="body2" color="text.secondary">
-                    Vous voyez ici les codes encore en stock, déjà vendus et actuellement en attente.
+                    Quantités en stock, vendues et en attente pour chaque variante.
                   </Typography>
                 </Box>
                 <Stack direction="row" flexWrap="wrap" gap={1}>
@@ -319,22 +302,8 @@ function Row({ row, forceExpandAll }: { row: ProductStats, forceExpandAll?: bool
               ) : (
                 <Grid container spacing={2}>
                   {variants.map((variant) => {
-                    const importedCodes = variant.variantCodes
-                      ? variant.variantCodes
-                          .split('|')
-                          .map((code) => code.trim())
-                          .filter(Boolean)
-                      : [];
-                    const soldCodes = variant.soldCodes || [];
-                    const pendingCodes = variant.pendingCodes || [];
-                    const soldSet = new Set(soldCodes);
-                    const pendingSet = new Set(pendingCodes);
-                    const remainingCodes = importedCodes.filter(
-                      (code) => !soldSet.has(code) && !pendingSet.has(code)
-                    );
-
                     return (
-                      <Grid item xs={12} key={variant.variantId}>
+                      <Grid size={12} key={variant.variantId}>
                         <Card
                           sx={{
                             borderRadius: 0,
@@ -378,11 +347,16 @@ function Row({ row, forceExpandAll }: { row: ProductStats, forceExpandAll?: bool
                                   size="small" 
                                   sx={{ fontWeight: 800, px: 1 }} 
                                 />
-                                <Chip 
-                                  label={`Attente: ${formatQty(variant.pendingQuantity)}`} 
-                                  color="info" 
-                                  size="small" 
-                                  sx={{ fontWeight: 700 }} 
+                                <Chip
+                                  label={`Attente: ${formatQty(variant.pendingQuantity)}`}
+                                  color="info"
+                                  size="small"
+                                  sx={{ fontWeight: 700 }}
+                                />
+                                <Chip
+                                  label={`Confirmé: ${formatQty(variant.confirmedQuantity || 0)}`}
+                                  sx={{ fontWeight: 700, bgcolor: '#0d9488', color: '#ffffff' }}
+                                  size="small"
                                 />
                               </Stack>
                             </Stack>
@@ -390,39 +364,81 @@ function Row({ row, forceExpandAll }: { row: ProductStats, forceExpandAll?: bool
 
                           <CardContent sx={{ p: 2 }}>
                             <Grid container spacing={1.5}>
-                              <Grid item xs={12} md={3}>
-                                <CodeGroup
-                                  title="Codes encore en stock"
-                                  codes={importedCodes}
-                                  emptyLabel="Aucun code importé"
-                                  color="primary"
-                                  variant="outlined"
-                                />
+                              <Grid size={{ xs: 12, md: 3 }}>
+                                <Box
+                                  sx={{
+                                    p: 1.5,
+                                    borderRadius: 0,
+                                    bgcolor: (t) => alpha(t.palette.primary.main, 0.06),
+                                    border: '1px solid',
+                                    borderColor: (t) => alpha(t.palette.primary.main, 0.16),
+                                    minHeight: 84,
+                                  }}
+                                >
+                                  <Typography variant="caption" sx={{ display: 'block', mb: 1, fontWeight: 800, color: 'text.secondary' }}>
+                                    Quantité en stock
+                                  </Typography>
+                                  <Typography variant="h6" sx={{ fontWeight: 800 }}>
+                                    {formatQty(variant.currentStock)}
+                                  </Typography>
+                                </Box>
                               </Grid>
-                              <Grid item xs={12} md={3}>
-                                <CodeGroup
-                                  title="Codes déjà vendus"
-                                  codes={soldCodes}
-                                  emptyLabel={variant.soldQuantity > 0 ? `${variant.soldQuantity} vendu(s) (sans code)` : "Aucune vente"}
-                                  color="success"
-                                />
+                              <Grid size={{ xs: 12, md: 3 }}>
+                                <Box
+                                  sx={{
+                                    p: 1.5,
+                                    borderRadius: 0,
+                                    bgcolor: (t) => alpha(t.palette.success.main, 0.06),
+                                    border: '1px solid',
+                                    borderColor: (t) => alpha(t.palette.success.main, 0.16),
+                                    minHeight: 84,
+                                  }}
+                                >
+                                  <Typography variant="caption" sx={{ display: 'block', mb: 1, fontWeight: 800, color: 'text.secondary' }}>
+                                    Quantité vendue
+                                  </Typography>
+                                  <Typography variant="h6" sx={{ fontWeight: 800 }}>
+                                    {formatQty(variant.soldQuantity)}
+                                  </Typography>
+                                </Box>
                               </Grid>
-                              <Grid item xs={12} md={3}>
-                                <CodeGroup
-                                  title="Codes en attente"
-                                  codes={pendingCodes}
-                                  emptyLabel={variant.pendingQuantity > 0 ? `${variant.pendingQuantity} en attente (sans code)` : "Aucune réservation"}
-                                  color="warning"
-                                />
+                              <Grid size={{ xs: 12, md: 3 }}>
+                                <Box
+                                  sx={{
+                                    p: 1.5,
+                                    borderRadius: 0,
+                                    bgcolor: (t) => alpha(t.palette.warning.main, 0.06),
+                                    border: '1px solid',
+                                    borderColor: (t) => alpha(t.palette.warning.main, 0.16),
+                                    minHeight: 84,
+                                  }}
+                                >
+                                  <Typography variant="caption" sx={{ display: 'block', mb: 1, fontWeight: 800, color: 'text.secondary' }}>
+                                    Quantité en attente
+                                  </Typography>
+                                  <Typography variant="h6" sx={{ fontWeight: 800 }}>
+                                    {formatQty(variant.pendingQuantity)}
+                                  </Typography>
+                                </Box>
                               </Grid>
-                              <Grid item xs={12} md={3}>
-                                <CodeGroup
-                                  title="Codes non vendus"
-                                  codes={remainingCodes}
-                                  emptyLabel="Aucun reste"
-                                  color="error"
-                                  variant="outlined"
-                                />
+                              <Grid size={{ xs: 12, md: 3 }}>
+                                <Box
+                                  sx={{
+                                    p: 1.5,
+                                    borderRadius: 0,
+                                    bgcolor: (t) => alpha(t.palette.error.main, 0.06),
+                                    border: '1px solid',
+                                    borderColor: (t) => alpha(t.palette.error.main, 0.16),
+                                    minHeight: 84,
+                                  }}
+                                >
+                                  <Typography variant="caption" sx={{ display: 'block', mb: 1, fontWeight: 800, color: 'text.secondary' }}>
+                                    Valeur en stock
+                                  </Typography>
+                                  <Typography variant="h6" sx={{ fontWeight: 800 }}>
+                                    {formatMoney(variant.currentStockValue)}
+                                  </Typography>
+                                </Box>
                               </Grid>
                             </Grid>
                           </CardContent>
@@ -447,19 +463,58 @@ export default function StockStatistics() {
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [forceExpandAll, setForceExpandAll] = useState(false);
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [invoices, setInvoices] = useState<InvoiceOption[]>([]);
+  const [selectedInvoiceId, setSelectedInvoiceId] = useState('');
+
+  const selectedInvoice = useMemo(
+    () => invoices.find((i) => i.id === selectedInvoiceId) || null,
+    [invoices, selectedInvoiceId]
+  );
 
   useEffect(() => {
     if (!selectedUserId) return;
 
     setLoading(true);
-    fetch(`/api/stock/statistics?userId=${selectedUserId}`)
+    const dateParams =
+      (dateFrom ? `&dateFrom=${encodeURIComponent(dateFrom)}` : '') +
+      (dateTo ? `&dateTo=${encodeURIComponent(dateTo)}` : '') +
+      (selectedInvoiceId ? `&invoiceId=${encodeURIComponent(selectedInvoiceId)}` : '');
+    fetch(`/api/stock/statistics?userId=${selectedUserId}${dateParams}`)
       .then((res) => res.json())
       .then((data) => {
         setStats(Array.isArray(data.stats) ? data.stats : []);
       })
       .catch((err) => console.error(err))
       .finally(() => setLoading(false));
-  }, [selectedUserId]);
+  }, [selectedUserId, dateFrom, dateTo, selectedInvoiceId]);
+
+  // Liste des factures pour la sélection (code + date d'ajout + statut de paiement)
+  useEffect(() => {
+    if (!selectedUserId) return;
+    fetch(`/api/purchase-invoices?userId=${selectedUserId}`)
+      .then((res) => res.json())
+      .then((data) => {
+        const list: InvoiceOption[] = (data.invoices || []).map((inv: any) => {
+          const items = Array.isArray(inv.items) ? inv.items : [];
+          const total = items.reduce((s: number, it: any) => s + Number(it.totalCost || 0), 0);
+          const paidAmount = Number(inv.paidAmount || 0);
+          return {
+            id: inv.id,
+            invoiceNumber: inv.invoiceNumber || '',
+            invoiceDate: inv.invoiceDate || '',
+            supplier: inv.supplier || '',
+            total,
+            paidAmount,
+            items,
+            status: total > 0 && paidAmount >= total ? 'Payé' : paidAmount > 0 ? 'Payer en cours' : 'Non payé',
+          };
+        });
+        setInvoices(list);
+      })
+      .catch((err) => console.error(err));
+  }, [selectedUserId, stats]);
 
   const totals = useMemo(() => {
     return stats.reduce(
@@ -474,6 +529,10 @@ export default function StockStatistics() {
         soldValue: acc.soldValue + Number(curr.soldValue || 0),
         pendingQuantity: acc.pendingQuantity + Number(curr.pendingQuantity || 0),
         pendingValue: acc.pendingValue + Number(curr.pendingValue || 0),
+        confirmedQuantity: acc.confirmedQuantity + Number(curr.confirmedQuantity || 0),
+        confirmedValue: acc.confirmedValue + Number(curr.confirmedValue || 0),
+        notSoldQuantity: acc.notSoldQuantity + Number(curr.notSoldQuantity ?? (curr.currentStock || 0)),
+        notSoldValue: acc.notSoldValue + Number(curr.notSoldValue ?? (curr.currentStockValue || 0)),
       }),
       {
         initialQuantity: 0,
@@ -486,6 +545,10 @@ export default function StockStatistics() {
         soldValue: 0,
         pendingQuantity: 0,
         pendingValue: 0,
+        confirmedQuantity: 0,
+        confirmedValue: 0,
+        notSoldQuantity: 0,
+        notSoldValue: 0,
       }
     );
   }, [stats]);
@@ -512,7 +575,9 @@ export default function StockStatistics() {
           quantiteVendue: totals.soldQuantity,
           valeurEnAttente: totals.pendingValue,
           quantiteEnAttente: totals.pendingQuantity,
-          quantiteNonVendue: totals.currentStock,
+          valeurConfirmee: totals.confirmedValue,
+          quantiteConfirmee: totals.confirmedQuantity,
+          quantiteNonVendue: totals.notSoldQuantity,
         },
         produits: stats.map(p => ({
           nom: p.productName,
@@ -523,28 +588,16 @@ export default function StockStatistics() {
           quantiteVendue: p.soldQuantity,
           valeurEnAttente: p.pendingValue,
           quantiteEnAttente: p.pendingQuantity,
-          variantes: (p.variants || []).map(v => {
-            const importedCodes = v.variantCodes
-              ? v.variantCodes.split('|').map(c => c.trim()).filter(Boolean)
-              : [];
-            const soldCodes = v.soldCodes || [];
-            const pendingCodes = v.pendingCodes || [];
-            const soldSet = new Set(soldCodes);
-            const pendingSet = new Set(pendingCodes);
-            const nonSoldCodes = importedCodes.filter(c => !soldSet.has(c) && !pendingSet.has(c));
-
-            return {
-              taille: v.variantSize,
-              couleur: v.variantColor,
-              quantiteStock: v.currentStock,
-              quantiteVendue: v.soldQuantity,
-              quantiteEnAttente: v.pendingQuantity,
-              codesImportes: importedCodes,
-              codesVendus: soldCodes,
-              codesEnAttente: pendingCodes,
-              codesNonVendus: nonSoldCodes
-            };
-          })
+          valeurConfirmee: p.confirmedValue,
+          quantiteConfirmee: p.confirmedQuantity,
+          variantes: (p.variants || []).map(v => ({
+            taille: v.variantSize,
+            couleur: v.variantColor,
+            quantiteStock: v.currentStock,
+            quantiteVendue: v.soldQuantity,
+            quantiteEnAttente: v.pendingQuantity,
+            quantiteConfirmee: v.confirmedQuantity
+          }))
         }))
       };
 
@@ -659,7 +712,7 @@ export default function StockStatistics() {
         </Box>
 
         <Grid container spacing={2}>
-          <Grid item xs={12} md={6} xl={2.4}>
+          <Grid size={{ xs: 12, md: 6, xl: 2.4 }}>
             <StatCard
               title="Valeur actuelle"
               value={formatMoney(totals.currentStockValue)}
@@ -668,7 +721,7 @@ export default function StockStatistics() {
               icon={<MonetizationOnRoundedIcon />}
             />
           </Grid>
-          <Grid item xs={12} md={6} xl={2.4}>
+          <Grid size={{ xs: 12, md: 6, xl: 2.4 }}>
             <StatCard
               title="Qté disponible"
               value={formatQty(totals.currentStock)}
@@ -677,7 +730,7 @@ export default function StockStatistics() {
               icon={<Inventory2RoundedIcon />}
             />
           </Grid>
-          <Grid item xs={12} md={6} xl={2.4}>
+          <Grid size={{ xs: 12, md: 6, xl: 2.4 }}>
             <StatCard
               title="Total déjà vendu"
               value={formatMoney(totals.soldValue)}
@@ -686,7 +739,7 @@ export default function StockStatistics() {
               icon={<ShoppingBagRoundedIcon />}
             />
           </Grid>
-          <Grid item xs={12} md={6} xl={2.4}>
+          <Grid size={{ xs: 12, md: 6, xl: 2.4 }}>
             <StatCard
               title="Total en attente"
               value={formatMoney(totals.pendingValue)}
@@ -695,11 +748,11 @@ export default function StockStatistics() {
               icon={<PendingActionsRoundedIcon />}
             />
           </Grid>
-          <Grid item xs={12} md={6} xl={2.4}>
+          <Grid size={{ xs: 12, md: 6, xl: 2.4 }}>
             <StatCard
               title="Total Non Vendu"
-              value={formatMoney(totals.currentStockValue)}
-              subtitle={`${formatQty(totals.currentStock)} articles restants`}
+              value={formatMoney(totals.notSoldValue)}
+              subtitle={`${formatQty(totals.notSoldQuantity)} articles restants`}
               color={theme.palette.error.main}
               icon={<Inventory2RoundedIcon />}
             />
@@ -733,7 +786,7 @@ export default function StockStatistics() {
             sx={{
               px: 2.5,
               py: 2,
-              background: `linear-gradient(135deg, #d32f2f 0%, #f44336 100%)`,
+              background: `linear-gradient(120deg, #312e81 0%, #4f46e5 40%, #0d9488 100%)`,
               color: 'common.white',
               display: 'flex',
               alignItems: 'center',
@@ -745,10 +798,27 @@ export default function StockStatistics() {
                 Statistiques détaillées par produit
               </Typography>
               <Typography variant="body2" sx={{ color: alpha(theme.palette.common.white, 0.9), mt: 0.25, fontWeight: 500 }}>
-                Cliquez sur une ligne pour afficher les codes restants, vendus et en attente.
+                Cliquez sur une ligne pour afficher le détail des quantités par variante.
               </Typography>
             </Box>
             <Stack direction="row" spacing={2} alignItems="center">
+              <Button
+                variant="contained"
+                size="small"
+                href="/controle"
+                startIcon={<PendingActionsRoundedIcon />}
+                sx={{
+                  bgcolor: 'rgba(255,255,255,0.2)',
+                  backdropFilter: 'blur(10px)',
+                  borderRadius: 0,
+                  fontWeight: 800,
+                  '&:hover': {
+                    bgcolor: 'rgba(255,255,255,0.3)',
+                  }
+                }}
+              >
+                Contrôle de cohérence
+              </Button>
               <Button
                 variant="contained"
                 size="small"
@@ -789,65 +859,177 @@ export default function StockStatistics() {
             </Stack>
           </Box>
 
-        <TableContainer id="statistics-table-container" sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 0, overflow: 'hidden' }}>
-          <Table stickyHeader aria-label="tableau moderne des statistiques de stock">
+          <Box sx={{ px: 2.5, py: 1.5, display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap', borderBottom: '1px solid', borderColor: 'divider', bgcolor: alpha(theme.palette.background.default, 0.6) }}>
+            <Typography variant="body2" sx={{ fontWeight: 700 }}>
+              Filtrer par facture :
+            </Typography>
+            <TextField
+              size="small"
+              select
+              label="Facture d'achat"
+              value={selectedInvoiceId}
+              onChange={(e) => setSelectedInvoiceId(e.target.value)}
+              sx={{ minWidth: 340 }}
+            >
+              <MenuItem value="">Toutes les factures</MenuItem>
+              {invoices.map((inv) => (
+                <MenuItem key={inv.id} value={inv.id}>
+                  {`${inv.invoiceNumber || '(sans code)'} — ${inv.invoiceDate ? inv.invoiceDate.slice(0, 16).replace('T', ' ') : 'date inconnue'} — ${inv.status}`}
+                </MenuItem>
+              ))}
+            </TextField>
+            <TextField
+              size="small"
+              type="date"
+              label="Du"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              slotProps={{ inputLabel: { shrink: true } }}
+              sx={{ width: 170 }}
+            />
+            <TextField
+              size="small"
+              type="date"
+              label="Au"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              slotProps={{ inputLabel: { shrink: true } }}
+              sx={{ width: 170 }}
+            />
+            {(dateFrom || dateTo || selectedInvoiceId) && (
+              <Button
+                size="small"
+                onClick={() => { setDateFrom(''); setDateTo(''); setSelectedInvoiceId(''); }}
+              >
+                Réinitialiser
+              </Button>
+            )}
+          </Box>
+
+          {/* Produits de la facture sélectionnée — div séparée pour éviter le mélange des factures */}
+          {selectedInvoice && (
+            <Card sx={{ m: 2, border: '1px solid', borderColor: 'divider', borderRadius: 0 }}>
+              <Box sx={{ px: 2.5, py: 1.5, bgcolor: alpha(theme.palette.primary.main, 0.06), borderBottom: '1px solid', borderColor: 'divider' }}>
+                <Typography variant="subtitle1" sx={{ fontWeight: 800 }}>
+                  Produits de la facture {selectedInvoice.invoiceNumber || '(sans code)'}
+                  {selectedInvoice.invoiceDate ? ` — ajoutée le ${selectedInvoice.invoiceDate.slice(0, 16).replace('T', ' ')}` : ''}
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  {selectedInvoice.supplier ? `Fournisseur : ${selectedInvoice.supplier} — ` : ''}
+                  Total : {selectedInvoice.total.toLocaleString('fr-FR')} MGA — Payé : {selectedInvoice.paidAmount.toLocaleString('fr-FR')} MGA — Statut : {selectedInvoice.status}
+                </Typography>
+              </Box>
+              <Table size="small">
+                <TableHead>
+                  <TableRow>
+                    <TableCell sx={{ fontWeight: 800 }}>Produit</TableCell>
+                    <TableCell sx={{ fontWeight: 800 }}>Variante</TableCell>
+                    <TableCell align="center" sx={{ fontWeight: 800 }}>Quantité</TableCell>
+                    <TableCell align="right" sx={{ fontWeight: 800 }}>Prix unitaire</TableCell>
+                    <TableCell align="right" sx={{ fontWeight: 800 }}>Montant HT</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {selectedInvoice.items.map((item) => (
+                    <TableRow key={item.id} hover>
+                      <TableCell>{item.productName}</TableCell>
+                      <TableCell>{item.variantSize || '-'}</TableCell>
+                      <TableCell align="center">{item.quantity}</TableCell>
+                      <TableCell align="right">{Number(item.unitCost || 0).toLocaleString('fr-FR')} MGA</TableCell>
+                      <TableCell align="right">{Number(item.totalCost || 0).toLocaleString('fr-FR')} MGA</TableCell>
+                    </TableRow>
+                  ))}
+                  {selectedInvoice.items.length === 0 && (
+                    <TableRow>
+                      <TableCell colSpan={5} align="center">
+                        <Typography variant="body2" color="text.secondary">Aucun article sur cette facture</Typography>
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </TableBody>
+              </Table>
+            </Card>
+          )}
+
+        <TableContainer id="statistics-table-container" sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 0, overflowX: 'auto' }}>
+          <Table
+            stickyHeader
+            aria-label="tableau moderne des statistiques de stock"
+            sx={{
+              width: '100%',
+              '& > .MuiTableHead-root .MuiTableCell-root, & > .MuiTableBody-root > .MuiTableRow-root > .MuiTableCell-root': { px: 0.5 },
+              '& > .MuiTableBody-root > .MuiTableRow-root > .MuiTableCell-alignRight .MuiTypography-root': { fontSize: '0.8rem' },
+            }}
+          >
             <TableHead>
               <TableRow>
-                <TableCell sx={{ bgcolor: alpha(theme.palette.info.main, 0.08), borderRight: '1px solid', borderColor: 'divider', width: 48 }} />
-                <TableCell sx={{ bgcolor: alpha(theme.palette.info.main, 0.08), fontWeight: 800, borderRight: '1px solid', borderColor: 'divider' }}>
+                <TableCell sx={{ bgcolor: '#1e293b', borderRight: '1px solid rgba(255,255,255,0.15)', width: 48 }} />
+                <TableCell sx={{ bgcolor: '#1e293b', color: 'common.white', fontWeight: 800, fontSize: '0.72rem', letterSpacing: '0.05em', textTransform: 'uppercase', borderRight: '1px solid rgba(255,255,255,0.15)' }}>
                   Produit
                 </TableCell>
                 <TableCell
                   align="right"
-                  sx={{ bgcolor: alpha(theme.palette.secondary.main, 0.03), fontWeight: 800, borderRight: '1px solid', borderColor: 'divider' }}
+                  sx={{ bgcolor: '#7c3aed', color: 'common.white', fontWeight: 800, fontSize: '0.72rem', letterSpacing: '0.05em', textTransform: 'uppercase', borderRight: '1px solid rgba(255,255,255,0.18)' }}
                 >
                   Valeur Envoyée (Achat)
                 </TableCell>
                 <TableCell
-                  align="center"
-                  sx={{ bgcolor: alpha(theme.palette.secondary.main, 0.03), fontWeight: 800, borderRight: '1px solid', borderColor: 'divider' }}
-                >
-                  Qté Envoyée
-                </TableCell>
-                <TableCell
                   align="right"
-                  sx={{ bgcolor: alpha(theme.palette.primary.main, 0.03), fontWeight: 800, borderRight: '1px solid', borderColor: 'divider' }}
+                  sx={{ bgcolor: '#2563eb', color: 'common.white', fontWeight: 800, fontSize: '0.72rem', letterSpacing: '0.05em', textTransform: 'uppercase', borderRight: '1px solid rgba(255,255,255,0.18)' }}
                 >
                   Valeur en stock (Revente)
                 </TableCell>
                 <TableCell
+                  align="center"
+                  sx={{ bgcolor: '#2563eb', color: 'common.white', fontWeight: 800, fontSize: '0.72rem', letterSpacing: '0.05em', textTransform: 'uppercase', borderRight: '1px solid rgba(255,255,255,0.18)' }}
+                >
+                  Qté en stock
+                </TableCell>
+                <TableCell
                   align="right"
-                  sx={{ bgcolor: alpha(theme.palette.success.main, 0.03), fontWeight: 800, borderRight: '1px solid', borderColor: 'divider' }}
+                  sx={{ bgcolor: '#16a34a', color: 'common.white', fontWeight: 800, fontSize: '0.72rem', letterSpacing: '0.05em', textTransform: 'uppercase', borderRight: '1px solid rgba(255,255,255,0.18)' }}
                 >
                   Valeur vendue
                 </TableCell>
                 <TableCell
                   align="center"
-                  sx={{ bgcolor: alpha(theme.palette.success.main, 0.03), fontWeight: 800, borderRight: '1px solid', borderColor: 'divider' }}
+                  sx={{ bgcolor: '#16a34a', color: 'common.white', fontWeight: 800, fontSize: '0.72rem', letterSpacing: '0.05em', textTransform: 'uppercase', borderRight: '1px solid rgba(255,255,255,0.18)' }}
                 >
                   Qté vendue
                 </TableCell>
                 <TableCell
                   align="right"
-                  sx={{ bgcolor: alpha(theme.palette.warning.main, 0.03), fontWeight: 800, borderRight: '1px solid', borderColor: 'divider' }}
+                  sx={{ bgcolor: '#ea580c', color: 'common.white', fontWeight: 800, fontSize: '0.72rem', letterSpacing: '0.05em', textTransform: 'uppercase', borderRight: '1px solid rgba(255,255,255,0.18)' }}
                 >
                   Valeur attente
                 </TableCell>
                 <TableCell
                   align="center"
-                  sx={{ bgcolor: alpha(theme.palette.warning.main, 0.03), fontWeight: 800, borderRight: '1px solid', borderColor: 'divider' }}
+                  sx={{ bgcolor: '#ea580c', color: 'common.white', fontWeight: 800, fontSize: '0.72rem', letterSpacing: '0.05em', textTransform: 'uppercase', borderRight: '1px solid rgba(255,255,255,0.18)' }}
                 >
                   Qté attente
                 </TableCell>
                 <TableCell
                   align="right"
-                  sx={{ bgcolor: alpha(theme.palette.error.main, 0.03), fontWeight: 800, borderRight: '1px solid', borderColor: 'divider' }}
+                  sx={{ bgcolor: '#0d9488', color: 'common.white', fontWeight: 800, fontSize: '0.72rem', letterSpacing: '0.05em', textTransform: 'uppercase', borderRight: '1px solid rgba(255,255,255,0.18)' }}
+                >
+                  Valeur confirmé
+                </TableCell>
+                <TableCell
+                  align="center"
+                  sx={{ bgcolor: '#0d9488', color: 'common.white', fontWeight: 800, fontSize: '0.72rem', letterSpacing: '0.05em', textTransform: 'uppercase', borderRight: '1px solid rgba(255,255,255,0.18)' }}
+                >
+                  Qté confirmé
+                </TableCell>
+                <TableCell
+                  align="right"
+                  sx={{ bgcolor: '#dc2626', color: 'common.white', fontWeight: 800, fontSize: '0.72rem', letterSpacing: '0.05em', textTransform: 'uppercase', borderRight: '1px solid rgba(255,255,255,0.18)' }}
                 >
                   Valeur Non Vendu
                 </TableCell>
                 <TableCell
                   align="center"
-                  sx={{ bgcolor: alpha(theme.palette.error.main, 0.03), fontWeight: 800 }}
+                  sx={{ bgcolor: '#dc2626', color: 'common.white', fontWeight: 800, fontSize: '0.72rem', letterSpacing: '0.05em', textTransform: 'uppercase' }}
                 >
                   Qté Non vendue
                 </TableCell>
@@ -861,60 +1043,65 @@ export default function StockStatistics() {
               {stats.length > 0 && (
                 <TableRow
                   sx={{
-                    bgcolor: alpha(theme.palette.info.main, 0.04),
-                    '& td': { borderTop: `2px solid ${alpha(theme.palette.primary.main, 0.1)}` },
+                    background: 'linear-gradient(90deg, #1e293b 0%, #134e4a 100%)',
+                    '& td': { borderTop: '2px solid #0d9488', borderRight: '1px solid rgba(255,255,255,0.12)' },
                   }}
                 >
-                  <TableCell sx={{ borderRight: '1px solid', borderColor: 'divider' }} />
-                  <TableCell sx={{ borderRight: '1px solid', borderColor: 'divider' }}>
-                    <Typography sx={{ fontWeight: 900 }}>TOTAL GLOBAL</Typography>
+                  <TableCell />
+                  <TableCell>
+                    <Typography sx={{ fontWeight: 900, color: '#ffffff', fontSize: '0.85rem', letterSpacing: '0.04em' }}>TOTAL GLOBAL</Typography>
                   </TableCell>
-                  <TableCell align="right" sx={{ borderRight: '1px solid', borderColor: 'divider' }}>
-                    <Typography sx={{ fontWeight: 900, color: 'secondary.main' }}>
+                  <TableCell align="right">
+                    <Typography sx={{ fontWeight: 900, color: '#c4b5fd', fontSize: '0.8rem' }}>
                       {formatMoney(totals.initialPurchaseValue)}
                     </Typography>
                   </TableCell>
-                  <TableCell align="center" sx={{ borderRight: '1px solid', borderColor: 'divider' }}>
-                    <Chip label={formatQty(totals.initialQuantity)} color="secondary" sx={{ fontWeight: 900, height: 24 }} />
-                  </TableCell>
-                  <TableCell align="right" sx={{ borderRight: '1px solid', borderColor: 'divider' }}>
-                    <Typography sx={{ fontWeight: 900, color: 'primary.main' }}>
-                      {formatMoney(totals.currentStockValue)}
-                    </Typography>
-                  </TableCell>
-                  <TableCell align="center" sx={{ borderRight: '1px solid', borderColor: 'divider' }}>
-                    <Chip label={formatQty(totals.currentStock)} color="primary" sx={{ fontWeight: 900, height: 24 }} />
-                  </TableCell>
-                  <TableCell align="right" sx={{ borderRight: '1px solid', borderColor: 'divider' }}>
-                    <Typography sx={{ fontWeight: 900, color: 'success.main' }}>
-                      {formatMoney(totals.soldValue)}
-                    </Typography>
-                  </TableCell>
-                  <TableCell align="center" sx={{ borderRight: '1px solid', borderColor: 'divider' }}>
-                    <Chip label={formatQty(totals.soldQuantity)} color="success" sx={{ fontWeight: 900, height: 24, borderRadius: 1, '& .MuiChip-label': { color: '#ffffff' } }} />
-                  </TableCell>
-                  <TableCell align="right" sx={{ borderRight: '1px solid', borderColor: 'divider' }}>
-                    <Typography sx={{ fontWeight: 900, color: 'warning.dark' }}>
-                      {formatMoney(totals.pendingValue)}
-                    </Typography>
-                  </TableCell>
-                  <TableCell align="center" sx={{ borderRight: '1px solid', borderColor: 'divider' }}>
-                    <Chip label={formatQty(totals.pendingQuantity)} color="warning" sx={{ fontWeight: 900, height: 24, borderRadius: 1, '& .MuiChip-label': { color: '#ffffff' } }} />
-                  </TableCell>
-                  <TableCell align="right" sx={{ borderRight: '1px solid', borderColor: 'divider' }}>
-                    <Typography sx={{ fontWeight: 900, color: 'error.main' }}>
+                  <TableCell align="right">
+                    <Typography sx={{ fontWeight: 900, color: '#93c5fd', fontSize: '0.8rem' }}>
                       {formatMoney(totals.currentStockValue)}
                     </Typography>
                   </TableCell>
                   <TableCell align="center">
-                    <Chip label={formatQty(totals.currentStock)} color="error" sx={{ fontWeight: 900, height: 24, borderRadius: 1, '& .MuiChip-label': { color: '#ffffff' } }} />
+                    <Chip label={formatQty(totals.currentStock)} sx={{ fontWeight: 900, height: 24, borderRadius: 1, bgcolor: '#2563eb', color: '#ffffff' }} />
+                  </TableCell>
+                  <TableCell align="right">
+                    <Typography sx={{ fontWeight: 900, color: '#86efac', fontSize: '0.8rem' }}>
+                      {formatMoney(totals.soldValue)}
+                    </Typography>
+                  </TableCell>
+                  <TableCell align="center">
+                    <Chip label={formatQty(totals.soldQuantity)} sx={{ fontWeight: 900, height: 24, borderRadius: 1, bgcolor: '#16a34a', color: '#ffffff' }} />
+                  </TableCell>
+                  <TableCell align="right">
+                    <Typography sx={{ fontWeight: 900, color: '#fdba74', fontSize: '0.8rem' }}>
+                      {formatMoney(totals.pendingValue)}
+                    </Typography>
+                  </TableCell>
+                  <TableCell align="center">
+                    <Chip label={formatQty(totals.pendingQuantity)} sx={{ fontWeight: 900, height: 24, borderRadius: 1, bgcolor: '#ea580c', color: '#ffffff' }} />
+                  </TableCell>
+                  <TableCell align="right">
+                    <Typography sx={{ fontWeight: 900, color: '#5eead4', fontSize: '0.8rem' }}>
+                      {formatMoney(totals.confirmedValue || 0)}
+                    </Typography>
+                  </TableCell>
+                  <TableCell align="center">
+                    <Chip label={formatQty(totals.confirmedQuantity || 0)} sx={{ fontWeight: 900, height: 24, borderRadius: 1, bgcolor: '#0d9488', color: '#ffffff' }} />
+                  </TableCell>
+                  <TableCell align="right">
+                    <Typography sx={{ fontWeight: 900, color: '#fca5a5', fontSize: '0.8rem' }}>
+                      {formatMoney(totals.notSoldValue)}
+                    </Typography>
+                  </TableCell>
+                  <TableCell align="center">
+                    <Chip label={formatQty(totals.notSoldQuantity)} sx={{ fontWeight: 900, height: 24, borderRadius: 1, bgcolor: '#dc2626', color: '#ffffff' }} />
                   </TableCell>
                 </TableRow>
               )}
 
                 {stats.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={11} align="center" sx={{ py: 7 }}>
+                    <TableCell colSpan={13} align="center" sx={{ py: 7 }}>
                       <Stack spacing={1} alignItems="center">
                         <Inventory2RoundedIcon color="disabled" sx={{ fontSize: 42 }} />
                         <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>

@@ -3,24 +3,26 @@
 import type { OrderStatus } from '@/types';
 import { Chip } from '@mui/material';
 
-const statusConfig: Record<OrderStatus, { label: string; color: 'success' | 'warning' | 'info' | 'error' }> = {
-  confirmed: { label: 'Confirmée', color: 'success' },
-  pending: { label: 'En attente', color: 'warning' },
-  shipping: { label: 'En cours de livraison', color: 'info' },
-  paid: { label: 'Payée', color: 'success' },
-  delivered: { label: 'Livrée', color: 'info' },
-  cancelled: { label: 'Annulée', color: 'error' },
+export const statusLabels: Record<OrderStatus, string> = {
+  confirmed: 'Confirmée',
+  pending: 'En attente',
+  pending_unpaid: 'En attente non payer',
+  shipping: 'En cours de livraison',
+  paid: 'Payée',
+  delivered: 'Livrée',
+  cancelled: 'Annulée',
 };
 
+const statusColors = {
+  confirmed: 'info',
+  pending: 'success',
+  pending_unpaid: 'warning',
+  shipping: 'info',
+  paid: 'success',
+  delivered: 'success',
+  cancelled: 'default',
+} as const;
+
 export default function StatusChip({ status }: { status: OrderStatus }) {
-  const config = statusConfig[status] || { label: status, color: 'info' as const };
-  return (
-    <Chip
-      label={config.label}
-      color={config.color}
-      size="small"
-      variant="filled"
-      sx={{ fontWeight: 600, fontSize: '0.75rem' }}
-    />
-  );
+  return <Chip label={statusLabels[status] || status} size="small" color={statusColors[status] || 'default'} />;
 }

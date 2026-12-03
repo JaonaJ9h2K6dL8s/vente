@@ -136,7 +136,7 @@ const RECEIPT_ACCENT_OPTIONS = [
 export default function SettingsPage() {
   const { enqueueSnackbar } = useSnackbar();
   const { mode, toggleTheme, accentColor, setAccentColor, company, setCompany } = useThemeStore();
-  const { user, selectedUserId, startDataLoading, endDataLoading, setDataError } = useAuthStore();
+  const { user, enterprises, selectedUserId, startDataLoading, endDataLoading, setDataError } = useAuthStore();
 
   const [stats, setStats] = useState<SystemStats | null>(null);
   const [loading, setLoading] = useState(true);
@@ -453,14 +453,38 @@ export default function SettingsPage() {
     reader.readAsDataURL(file);
   };
 
-  const handleSaveCompany = async () => {
+  const handleAccentChange = async (key: ThemeColor) => {
+    setAccentColor(key);
+    if (!selectedUserId) return;
     try {
-      if (!selectedUserId) throw new Error('Aucune entreprise sélectionnée');
+      const res = await fetch('/api/enterprises', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: selectedUserId, themeColor: key }),
+      });
+      if (!res.ok) throw new Error();
+      const { enterprises, setEnterprises } = useAuthStore.getState();
+      setEnterprises(enterprises.map((e) => (e.id === selectedUserId ? { ...e, themeColor: key } : e)));
+    } catch {
+      enqueueSnackbar('Couleur appliquée, mais non enregistrée pour cette entreprise', { variant: 'warning' });
+    }
+  };
+
+  const handleSaveCompany = async () => {
+    const targetEnterpriseId = enterprises.some((enterprise) => enterprise.id === selectedUserId)
+      ? selectedUserId
+      : enterprises[0]?.id;
+    if (!targetEnterpriseId) {
+      enqueueSnackbar('Aucune entreprise disponible à enregistrer', { variant: 'warning' });
+      return;
+    }
+
+    try {
       const res = await fetch('/api/enterprises', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          id: selectedUserId,
+          id: targetEnterpriseId,
           name: companyName,
           description: companySubtitle,
           logoUrl: companyLogoPreview,
@@ -472,10 +496,12 @@ export default function SettingsPage() {
       if (res.ok) {
         setCompany({ name: companyName, subtitle: companySubtitle, logoUrl: companyLogoPreview, receiptTemplate, receiptAccentColor });
         enqueueSnackbar('Informations de l\'entreprise enregistrées', { variant: 'success' });
-        // Mettre à jour la liste des entreprises dans authStore
-        const { enterprises, setEnterprises } = useAuthStore.getState();
-        const updatedEnts = enterprises.map(e => e.id === selectedUserId ? { ...e, name: companyName, description: companySubtitle, logoUrl: companyLogoPreview === null ? undefined : companyLogoPreview, receiptTemplate, receiptAccentColor } : e);
-        setEnterprises(updatedEnts);
+        const { enterprises: currentEnterprises, setEnterprises, setSelectedUserId } = useAuthStore.getState();
+        const updatedEnterprises = currentEnterprises.map((enterprise) => enterprise.id === targetEnterpriseId
+          ? { ...enterprise, name: companyName, description: companySubtitle, logoUrl: companyLogoPreview === null ? undefined : companyLogoPreview, receiptTemplate, receiptAccentColor }
+          : enterprise);
+        setEnterprises(updatedEnterprises);
+        if (selectedUserId !== targetEnterpriseId) setSelectedUserId(targetEnterpriseId);
       } else {
         const data = await res.json();
         throw new Error(data.error || 'Erreur API');
@@ -726,7 +752,7 @@ export default function SettingsPage() {
                         variant="contained"
                         startIcon={<Save />}
                         onClick={handleSaveCompany}
-                        disabled={!companyName}
+                        disabled={!companyName || enterprises.length === 0}
                       >
                         Enregistrer
                       </Button>
@@ -751,7 +777,7 @@ export default function SettingsPage() {
                     {(Object.entries(THEME_COLORS) as [ThemeColor, typeof THEME_COLORS[ThemeColor]][]).map(([key, color]) => (
                       <Tooltip key={key} title={color.label} arrow>
                         <Box
-                          onClick={() => setAccentColor(key)}
+                          onClick={() => void handleAccentChange(key)}
                           sx={{
                             width: 56,
                             height: 56,

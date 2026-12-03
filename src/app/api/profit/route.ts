@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 
 export async function GET(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const { searchParams } = new URL(request.url);
     const userId = searchParams.get('userId');
     const dateFrom = searchParams.get('dateFrom') || '';
@@ -47,7 +47,7 @@ export async function GET(request: NextRequest) {
       ORDER BY totalRevenue DESC, p.name ASC
     `;
 
-    const results = db.prepare(query).all(...params) as any[];
+    const results = await db.prepare(query).all(...params) as any[];
 
     const profitStats = results.map(row => {
       const totalCost = row.purchasePrice * row.totalQuantitySold;

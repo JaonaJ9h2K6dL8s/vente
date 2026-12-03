@@ -4,7 +4,7 @@ import { v4 as uuidv4 } from 'uuid';
 
 export async function GET(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const { searchParams } = new URL(request.url);
     const activeOnly = searchParams.get('active');
     const id = searchParams.get('id');
@@ -15,11 +15,11 @@ export async function GET(request: NextRequest) {
     }
 
     if (id) {
-      const session = db.prepare('SELECT * FROM live_sessions WHERE id = ? AND userId = ?').get(id, userId);
+      const session = await db.prepare('SELECT * FROM live_sessions WHERE id = ? AND userId = ?').get(id, userId);
       if (!session) {
         return NextResponse.json({ error: 'Session non trouvée' }, { status: 404 });
       }
-      const orders = db.prepare(
+      const orders = await db.prepare(
         `SELECT o.*, 
           (SELECT json_group_array(json_object('id', oi.id, 'productName', oi.productName, 'variantSize', oi.variantSize, 'variantColor', oi.variantColor, 'quantity', oi.quantity, 'unitPrice', oi.unitPrice, 'totalPrice', oi.totalPrice))
            FROM order_items oi WHERE oi.orderId = o.id) as items
@@ -38,7 +38,7 @@ export async function GET(request: NextRequest) {
 
     query += ' ORDER BY startedAt DESC';
 
-    const sessions = db.prepare(query).all(...params);
+    const sessions = await db.prepare(query).all(...params);
     return NextResponse.json(sessions);
   } catch (error) {
     console.error('Get live sessions error:', error);
@@ -48,7 +48,7 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const body = await request.json();
     const id = uuidv4();
     const now = new Date().toISOString();
@@ -59,25 +59,25 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Utilisateur requis' }, { status: 400 });
     }
 
-    const todayCount = db.prepare(
+    const todayCount = await db.prepare(
       `SELECT COUNT(*) as count FROM live_sessions WHERE userId = ? AND date(startedAt) = date('now')`
     ).get(userId) as { count: number };
     const dateLabel = new Date().toLocaleDateString('fr-FR');
     const sequence = todayCount.count + 1;
     const generatedTitle = `Live du ${dateLabel}${sequence > 1 ? ` #${sequence}` : ''}`;
 
-    db.prepare(
+    await db.prepare(
       `INSERT INTO live_sessions (id, title, isActive, startedAt, totalOrders, totalRevenue)
        VALUES (?, ?, 1, ?, 0, 0)`
     ).run(id, generatedTitle, now);
 
-    db.prepare('UPDATE live_sessions SET userId = ? WHERE id = ?').run(userId, id);
+    await db.prepare('UPDATE live_sessions SET userId = ? WHERE id = ?').run(userId, id);
 
-    db.prepare(
+    await db.prepare(
       'INSERT INTO activity_logs (id, userId, username, action, entity, entityId, details) VALUES (?, ?, ?, ?, ?, ?, ?)'
     ).run(uuidv4(), userId, username, 'create', 'live_session', id, `Session live créée: ${generatedTitle}`);
 
-    const session = db.prepare('SELECT * FROM live_sessions WHERE id = ? AND userId = ?').get(id, userId);
+    const session = await db.prepare('SELECT * FROM live_sessions WHERE id = ? AND userId = ?').get(id, userId);
     return NextResponse.json(session, { status: 201 });
   } catch (error) {
     console.error('Create live session error:', error);
@@ -87,7 +87,7 @@ export async function POST(request: NextRequest) {
 
 export async function PUT(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const body = await request.json();
     const userId = body.userId;
     const username = body.username || '';
@@ -100,31 +100,31 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: 'ID requis' }, { status: 400 });
     }
 
-    const existing = db.prepare('SELECT * FROM live_sessions WHERE id = ? AND userId = ?').get(body.id, userId) as { title: string } | undefined;
+    const existing = await db.prepare('SELECT * FROM live_sessions WHERE id = ? AND userId = ?').get(body.id, userId) as { title: string } | undefined;
     if (!existing) {
       return NextResponse.json({ error: 'Session non trouvée' }, { status: 404 });
     }
 
     if (body.isActive === false) {
       const now = new Date().toISOString();
-      db.prepare('UPDATE live_sessions SET isActive = 0, endedAt = ? WHERE id = ? AND userId = ?').run(now, body.id, userId);
+      await db.prepare('UPDATE live_sessions SET isActive = 0, endedAt = ? WHERE id = ? AND userId = ?').run(now, body.id, userId);
 
-      db.prepare(
+      await db.prepare(
         'INSERT INTO activity_logs (id, userId, username, action, entity, entityId, details) VALUES (?, ?, ?, ?, ?, ?, ?)'
       ).run(uuidv4(), userId, username, 'update', 'live_session', body.id, 'Session live terminée');
     } else if (body.isActive === true) {
       const now = new Date().toISOString();
-      db.prepare('UPDATE live_sessions SET isActive = 0, endedAt = ? WHERE userId = ? AND id != ? AND isActive = 1').run(now, userId, body.id);
-      db.prepare('UPDATE live_sessions SET isActive = 1, endedAt = NULL, startedAt = ? WHERE id = ? AND userId = ?').run(now, body.id, userId);
-      db.prepare(
+      await db.prepare('UPDATE live_sessions SET isActive = 0, endedAt = ? WHERE userId = ? AND id != ? AND isActive = 1').run(now, userId, body.id);
+      await db.prepare('UPDATE live_sessions SET isActive = 1, endedAt = NULL, startedAt = ? WHERE id = ? AND userId = ?').run(now, body.id, userId);
+      await db.prepare(
         'INSERT INTO activity_logs (id, userId, username, action, entity, entityId, details) VALUES (?, ?, ?, ?, ?, ?, ?)'
       ).run(uuidv4(), userId, username, 'update', 'live_session', body.id, 'Session live reprise');
     } else {
       const existingTitle = (existing as { title: string }).title;
-      db.prepare('UPDATE live_sessions SET title = ? WHERE id = ? AND userId = ?').run(body.title || existingTitle, body.id, userId);
+      await db.prepare('UPDATE live_sessions SET title = ? WHERE id = ? AND userId = ?').run(body.title || existingTitle, body.id, userId);
     }
 
-    const session = db.prepare('SELECT * FROM live_sessions WHERE id = ? AND userId = ?').get(body.id, userId);
+    const session = await db.prepare('SELECT * FROM live_sessions WHERE id = ? AND userId = ?').get(body.id, userId);
     return NextResponse.json(session);
   } catch (error) {
     console.error('Update live session error:', error);
@@ -134,7 +134,7 @@ export async function PUT(request: NextRequest) {
 
 export async function DELETE(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const { searchParams } = new URL(request.url);
     const id = searchParams.get('id');
     const userId = searchParams.get('userId') || '';
@@ -147,7 +147,7 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: 'Utilisateur requis' }, { status: 400 });
     }
 
-    const session = db.prepare('SELECT * FROM live_sessions WHERE id = ? AND userId = ?').get(id, userId) as { id: string; isActive: number } | undefined;
+    const session = await db.prepare('SELECT * FROM live_sessions WHERE id = ? AND userId = ?').get(id, userId) as { id: string; isActive: number } | undefined;
     if (!session) {
       return NextResponse.json({ error: 'Session non trouvée' }, { status: 404 });
     }
@@ -157,10 +157,10 @@ export async function DELETE(request: NextRequest) {
     }
 
     // Nullify liveSessionId on associated orders (don't delete them)
-    db.prepare('UPDATE orders SET liveSessionId = NULL, isLiveOrder = 0 WHERE liveSessionId = ? AND userId = ?').run(id, userId);
-    db.prepare('DELETE FROM live_sessions WHERE id = ? AND userId = ?').run(id, userId);
+    await db.prepare('UPDATE orders SET liveSessionId = NULL, isLiveOrder = 0 WHERE liveSessionId = ? AND userId = ?').run(id, userId);
+    await db.prepare('DELETE FROM live_sessions WHERE id = ? AND userId = ?').run(id, userId);
 
-    db.prepare(
+    await db.prepare(
       'INSERT INTO activity_logs (id, userId, username, action, entity, entityId, details) VALUES (?, ?, ?, ?, ?, ?, ?)'
     ).run(uuidv4(), userId, username, 'delete', 'live_session', id, `Session live supprimée: ${id}`);
 

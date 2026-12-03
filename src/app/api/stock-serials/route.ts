@@ -4,7 +4,7 @@ import { v4 as uuidv4 } from 'uuid';
 
 export async function GET(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const { searchParams } = new URL(request.url);
     const userId = searchParams.get('userId') || '';
     const productId = searchParams.get('productId') || '';
@@ -28,7 +28,7 @@ export async function GET(request: NextRequest) {
       params.push(status);
     }
 
-    const serials = db.prepare(
+    const serials = await db.prepare(
       `SELECT * FROM product_serials ${whereClause} ORDER BY createdAt DESC`
     ).all(...params);
 
@@ -41,7 +41,7 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const body = await request.json();
     const userId = body.userId || '';
     const username = body.username || '';
@@ -61,18 +61,18 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Nom de boutique requis' }, { status: 400 });
     }
 
-    const product = db.prepare('SELECT * FROM products WHERE id = ? AND userId = ?').get(productId, userId) as Record<string, unknown> | undefined;
+    const product = await db.prepare('SELECT * FROM products WHERE id = ? AND userId = ?').get(productId, userId) as Record<string, unknown> | undefined;
     if (!product) {
       return NextResponse.json({ error: 'Produit introuvable' }, { status: 404 });
     }
 
-    const variant = db.prepare('SELECT * FROM product_variants WHERE id = ? AND productId = ?').get(variantId, productId) as Record<string, unknown> | undefined;
+    const variant = await db.prepare('SELECT * FROM product_variants WHERE id = ? AND productId = ?').get(variantId, productId) as Record<string, unknown> | undefined;
     if (!variant) {
       return NextResponse.json({ error: 'Taille introuvable' }, { status: 404 });
     }
 
     const placeholders = serialNumbers.map(() => '?').join(',');
-    const rows = db.prepare(
+    const rows = await db.prepare(
       `SELECT id, serialNumber, status FROM product_serials WHERE userId = ? AND productId = ? AND variantId = ? AND serialNumber IN (${placeholders})`
     ).all(userId, productId, variantId, ...serialNumbers) as Array<{ id: string; serialNumber: string; status: string }>;
 
@@ -96,10 +96,10 @@ export async function POST(request: NextRequest) {
     const now = new Date().toISOString();
     const movementId = uuidv4();
 
-    const transaction = db.transaction(() => {
-      db.prepare('UPDATE product_variants SET stock = ? WHERE id = ?').run(nextStock, variantId);
+    const transaction = db.transaction(async () => {
+      await db.prepare('UPDATE product_variants SET stock = ? WHERE id = ?').run(nextStock, variantId);
 
-      db.prepare(
+      await db.prepare(
         'INSERT INTO stock_movements (id, userId, productId, variantId, productCode, productName, unit, size, quantity, movementType, reason, createdBy, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
       ).run(
         movementId,
@@ -117,14 +117,14 @@ export async function POST(request: NextRequest) {
         now
       );
 
-      db.prepare(
+      await db.prepare(
         `UPDATE product_serials
          SET status = 'out', movementId = ?, branchName = ?, updatedAt = ?
          WHERE userId = ? AND productId = ? AND variantId = ? AND serialNumber IN (${placeholders})`
       ).run(movementId, branchName, now, userId, productId, variantId, ...serialNumbers);
     });
 
-    transaction();
+    await transaction();
 
     return NextResponse.json({ ok: true, movementId });
   } catch (error) {

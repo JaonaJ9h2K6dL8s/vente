@@ -12,7 +12,7 @@
     "start": "next start",
     "lint": "eslint --ignore-pattern .next/** --ignore-pattern build/** --ignore-pattern dist-electron-v12/** --ignore-pattern dist-electron-v14/** --ignore-pattern dist-electron-v15/** --ignore-pattern dist-electron-v16/** --ignore-pattern dist-electron-v22/** --ignore-pattern dist-electron-v23/** --ignore-pattern c/**",
     "electron:dev": "concurrently \"next dev --turbopack -p 3099\" \"wait-on http://127.0.0.1:3099 && electron .\"",
-    "electron:rebuild-native": "electron-builder install-app-deps && electron-rebuild -f -w better-sqlite3",
+    "electron:rebuild-native": "node scripts/verify-electron-native.js",
     "electron:postbuild": "node scripts/organize-electron-output.js",
     "electron:build": "next build && npm run electron:rebuild-native && node scripts/prepare-electron.js && cross-env npm_config_loglevel=silent npm_config_progress=false electron-builder --win",
     "electron:build-only": "npm run electron:rebuild-native && node scripts/prepare-electron.js && cross-env npm_config_loglevel=silent npm_config_progress=false electron-builder --win",
@@ -53,7 +53,7 @@
     "jspdf": "^4.2.0",
     "jspdf-autotable": "^5.0.7",
     "jszip": "^3.10.1",
-    "next": "15.5.12",
+    "next": "15.5",
     "notistack": "^3.0.2",
     "react": "19.1.0",
     "react-chartjs-2": "^5.3.1",
@@ -65,6 +65,7 @@
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3",
+    "@opennextjs/cloudflare": "^1.20.12",
     "@tailwindcss/postcss": "^4",
     "@types/bcryptjs": "^2.4.6",
     "@types/better-sqlite3": "^7.6.13",
@@ -81,15 +82,16 @@
     "png-to-ico": "^3.0.1",
     "tailwindcss": "^4",
     "typescript": "^5",
-    "wait-on": "^9.0.4"
+    "wait-on": "^9.0.4",
+    "wrangler": "^4.151.3"
   },
   "build": {
-    "appId": "com.venteenligne.app",
-    "productName": "Vente en Ligne",
+    "appId": "com.alteniatechnologie.app",
+    "productName": "ALTENIA TECHNOLOGIE",
     "asar": false,
     "npmRebuild": false,
     "directories": {
-      "output": "dist-electron-v40"
+      "output": "dist-electron-V2"
     },
     "files": [
       "package.json",
@@ -97,27 +99,19 @@
       "electron/**/*",
       "build/standalone/**/*"
     ],
-    "extraResources": [
-      {
-        "from": "build/standalone",
-        "to": "standalone"
-      }
-    ],
     "win": {
-      "executableName": "Vente en Ligne",
+      "executableName": "ALTENIA TECHNOLOGIE",
       "target": [
         {
           "target": "nsis",
           "arch": [
-            "x64",
-            "arm64"
+            "x64"
           ]
         },
         {
           "target": "portable",
           "arch": [
-            "x64",
-            "arm64"
+            "x64"
           ]
         }
       ],
@@ -131,7 +125,7 @@
       "installerHeaderIcon": "electron/icon.ico",
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Vente en Ligne"
+      "shortcutName": "ALTENIA TECHNOLOGIE"
     }
   }
 }

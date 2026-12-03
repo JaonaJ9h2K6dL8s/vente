@@ -30,7 +30,7 @@ interface ThemeStore {
 }
 
 export const THEME_COLORS: Record<ThemeColor, { label: string; main: string; light: string; dark: string }> = {
-  teal:   { label: 'Teal',    main: '#2E7D6F', light: '#4CAF9C', dark: '#1B5E50' },
+  teal:   { label: 'Teal',    main: '#007F78', light: '#55D6C2', dark: '#00534F' },
   blue:   { label: 'Bleu',    main: '#1976D2', light: '#42A5F5', dark: '#1565C0' },
   red:    { label: 'Rouge',   main: '#D32F2F', light: '#EF5350', dark: '#C62828' },
   pink:   { label: 'Rose',    main: '#C2185B', light: '#EC407A', dark: '#AD1457' },

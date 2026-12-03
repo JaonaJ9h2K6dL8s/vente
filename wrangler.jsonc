@@ -1,0 +1,21 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "gestion-vente-en-ligne",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2025-03-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "gestion-vente-en-ligne-db",
+      "database_id": "64f33d7f-968a-47b5-8d8a-624cee121a51"
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}

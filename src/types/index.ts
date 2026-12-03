@@ -195,7 +195,7 @@ export interface PendingDelivery {
 }
 
 // ==================== ORDER TYPES ====================
-export type OrderStatus = 'confirmed' | 'pending' | 'shipping' | 'delivered' | 'cancelled' | 'paid';
+export type OrderStatus = 'confirmed' | 'pending' | 'pending_unpaid' | 'shipping' | 'delivered' | 'cancelled' | 'paid';
 export type PaymentMethod = 'airtel_money' | 'mvola' | 'orange_money' | 'espece';
 
 export interface Order {

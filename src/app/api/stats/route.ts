@@ -28,7 +28,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: `Utilisateur requis (userId invalide: ${JSON.stringify(userIdRaw)})` }, { status: 400 });
     }
 
-    const db = getDb();
+    const db = await getDb();
 
     if (type === 'dashboard') {
       const today = new Date().toISOString().split('T')[0];
@@ -38,20 +38,20 @@ export async function GET(request: NextRequest) {
       const dateTo = searchParams.get('dateTo');
 
       // Run all read queries in a single transaction for consistency & speed
-      const getDashboardData = db.transaction(() => {
-        const todayStats = db.prepare(
+      const getDashboardData = db.transaction(async () => {
+        const todayStats = await db.prepare(
           `SELECT COUNT(*) as orders, COALESCE(SUM(totalAmount), 0) as revenue
            FROM orders WHERE userId = ? AND date(createdAt) = date(?) AND status != 'cancelled'`
         ).get(userId, today) as { orders: number; revenue: number };
 
-        const monthlyStats = db.prepare(
+        const monthlyStats = await db.prepare(
           `SELECT COUNT(*) as orders, COALESCE(SUM(totalAmount), 0) as revenue
            FROM orders WHERE userId = ? AND date(createdAt) >= date(?) AND status != 'cancelled'`
         ).get(userId, monthStart) as { orders: number; revenue: number };
 
-        const totalClients = db.prepare('SELECT COUNT(*) as count FROM clients WHERE userId = ?').get(userId) as { count: number };
+        const totalClients = await db.prepare('SELECT COUNT(*) as count FROM clients WHERE userId = ?').get(userId) as { count: number };
 
-        const topProducts = db.prepare(
+        const topProducts = await db.prepare(
           `SELECT oi.productName, SUM(oi.quantity) as totalSold, SUM(oi.totalPrice) as revenue
            FROM order_items oi
            JOIN orders o ON oi.orderId = o.id
@@ -60,17 +60,17 @@ export async function GET(request: NextRequest) {
            ORDER BY totalSold DESC LIMIT 10`
         ).all(userId) as Array<{ productName: string; totalSold: number; revenue: number }>;
 
-        const revenueByDay = db.prepare(
+        const revenueByDay = await db.prepare(
           `SELECT date(createdAt) as date, COUNT(*) as orders, COALESCE(SUM(totalAmount), 0) as revenue
            FROM orders WHERE userId = ? AND date(createdAt) >= date(?, '-30 days') AND status != 'cancelled'
            GROUP BY date(createdAt) ORDER BY date(createdAt)`
         ).all(userId, today) as Array<{ date: string; orders: number; revenue: number }>;
 
-        const ordersByStatus = db.prepare(
+        const ordersByStatus = await db.prepare(
           `SELECT status, COUNT(*) as count FROM orders WHERE userId = ? GROUP BY status`
         ).all(userId) as Array<{ status: string; count: number }>;
 
-        const lowStockProducts = db.prepare(
+        const lowStockProducts = await db.prepare(
           `SELECT p.name as productName, pv.size || ' - ' || pv.color as variantInfo, pv.stock
            FROM product_variants pv
            JOIN products p ON pv.productId = p.id
@@ -95,9 +95,9 @@ export async function GET(request: NextRequest) {
           productSoldParams.push(dateTo);
         }
 
-        const totalProductSold = db.prepare(productSoldQuery).get(...productSoldParams) as { total: number };
+        const totalProductSold = await db.prepare(productSoldQuery).get(...productSoldParams) as { total: number };
 
-        const totalOrdersCount = db.prepare(
+        const totalOrdersCount = await db.prepare(
           `SELECT COUNT(*) as count FROM orders WHERE userId = ? AND status != 'cancelled'`
         ).get(userId) as { count: number };
 
@@ -107,14 +107,14 @@ export async function GET(request: NextRequest) {
         // Let's interpret as "Total revenue of orders not yet cancelled" (Actual + Potential) OR "Total value of stock".
         // Given the context of "Volume commandes", it likely means revenue from orders.
         // Let's assume "Recettes Prévues" = Total Revenue of all active orders (not cancelled).
-        const expectedRevenue = db.prepare(
+        const expectedRevenue = await db.prepare(
           `SELECT COALESCE(SUM(totalAmount), 0) as total FROM orders WHERE userId = ? AND status != 'cancelled'`
         ).get(userId) as { total: number };
 
         return { todayStats, monthlyStats, totalClients, topProducts, revenueByDay, ordersByStatus, lowStockProducts, totalProductSold, totalOrdersCount, expectedRevenue };
       });
 
-      const data = getDashboardData();
+      const data = await getDashboardData();
 
       const response = NextResponse.json({
         todaySales: data.todayStats.orders,
@@ -143,11 +143,11 @@ export async function GET(request: NextRequest) {
       const limit = parseInt(searchParams.get('limit') || '100');
       const offset = (page - 1) * limit;
 
-      const logs = db.prepare(
+      const logs = await db.prepare(
         'SELECT * FROM activity_logs WHERE userId = ? ORDER BY createdAt DESC LIMIT ? OFFSET ?'
       ).all(userId, limit, offset);
 
-      const total = db.prepare('SELECT COUNT(*) as count FROM activity_logs WHERE userId = ?').get(userId) as { count: number };
+      const total = await db.prepare('SELECT COUNT(*) as count FROM activity_logs WHERE userId = ?').get(userId) as { count: number };
 
       return NextResponse.json({ logs, total: total.count, page, limit });
     }

@@ -7,7 +7,6 @@ import {
   Box,
   Card,
   CardContent,
-  Grid,
   Stack,
   Table,
   TableBody,
@@ -23,27 +22,43 @@ import {
   useTheme,
   CircularProgress
 } from '@mui/material';
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState } from 'react';
 import DownloadRoundedIcon from '@mui/icons-material/DownloadRounded';
-import MonetizationOnRoundedIcon from '@mui/icons-material/MonetizationOnRounded';
-import TrendingUpRoundedIcon from '@mui/icons-material/TrendingUpRounded';
-import AccountBalanceWalletRoundedIcon from '@mui/icons-material/AccountBalanceWalletRounded';
 import JSZip from 'jszip';
 import { saveAs } from 'file-saver';
 import jsPDF from 'jspdf';
-import 'jspdf-autotable';
+import autoTable from 'jspdf-autotable';
+import { useSnackbar } from 'notistack';
 
-interface ProfitStat {
-  productId: string;
+interface InvoiceProfitRow {
+  itemId: string;
   productName: string;
-  variantId: string;
   variantSize: string;
-  variantColor: string;
+  description: string;
+  quantityEntered: number;
   quantitySold: number;
-  revenue: number;
-  purchasePrice: number;
+  unitCost: number;
   unitRevenue: number;
-  unitMargin: number;
+  productCost: number;
+  dtfUsedCost: number;
+  laborCost: number;
+  cost: number;
+  revenue: number;
+  profit: number;
+}
+
+interface InvoiceProfit {
+  invoiceId: string;
+  invoiceNumber: string;
+  supplier: string;
+  invoiceDate: string;
+  createdAt: string;
+  paidAmount: number;
+  rows: InvoiceProfitRow[];
+  totalRevenue: number;
+  totalProductCost: number;
+  totalDtfCost: number;
+  totalLaborCost: number;
   totalCost: number;
   profit: number;
 }
@@ -58,90 +73,139 @@ function formatQty(value: number) {
 
 export default function ProfitPage() {
   const theme = useTheme();
+  const { enqueueSnackbar } = useSnackbar();
   const { selectedUserId } = useAuthStore();
-  const [stats, setStats] = useState<ProfitStat[]>([]);
+  const [invoices, setInvoices] = useState<InvoiceProfit[]>([]);
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
-  
+
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
 
-  const fetchProfitStats = () => {
+  const fetchProfitByInvoice = () => {
     if (!selectedUserId) return;
     setLoading(true);
-    let url = `/api/profit?userId=${selectedUserId}`;
+    let url = `/api/profit/by-invoice?userId=${selectedUserId}`;
     if (dateFrom) url += `&dateFrom=${dateFrom}`;
     if (dateTo) url += `&dateTo=${dateTo}`;
 
     fetch(url)
       .then(res => res.json())
       .then(data => {
-        setStats(Array.isArray(data.stats) ? data.stats : []);
+        setInvoices(Array.isArray(data.invoices) ? data.invoices : []);
       })
       .catch(err => console.error(err))
       .finally(() => setLoading(false));
   };
 
   useEffect(() => {
-    fetchProfitStats();
+    fetchProfitByInvoice();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedUserId, dateFrom, dateTo]);
 
-  const totals = useMemo(() => {
-    return stats.reduce((acc, curr) => ({
-      revenue: acc.revenue + curr.revenue,
-      cost: acc.cost + curr.totalCost,
-      profit: acc.profit + curr.profit,
-    }), { revenue: 0, cost: 0, profit: 0 });
-  }, [stats]);
+  const exportInvoiceProfitPdf = (inv: InvoiceProfit) => {
+    try {
+      const pdfText = (value: string) => value.replace(/[\u00a0\u202f]/g, ' ').replace(/œ/g, 'oe').replace(/Œ/g, 'Oe').replace(/[—–]/g, '-').replace(/’/g, "'");
+      const money = (value: number) => pdfText(formatMoney(value));
+      const doc = new jsPDF({ orientation: 'landscape' });
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(15);
+      doc.text(pdfText(`Bénéfices - ${inv.invoiceNumber || 'sans code'}`), 14, 16);
+      autoTable(doc, {
+        startY: 21,
+        body: [
+          ['Fournisseur', inv.supplier || 'Non renseigné', 'Facture ajoutée le', String(inv.createdAt || '').replace('T', ' ').slice(0, 16) || '-'],
+          ['Ventes du', dateFrom || 'début', 'au', dateTo || 'sans limite'],
+          ['CA vendu', money(inv.totalRevenue), 'Coût vendu', money(inv.totalCost)],
+          ['Articles', money(inv.totalProductCost), 'DTF utilisé estimé', money(inv.totalDtfCost)],
+          ["Main-d'oeuvre", money(inv.totalLaborCost), 'Bénéfice', money(inv.profit)],
+        ].map(row => row.map(pdfText)),
+        theme: 'plain',
+        styles: { fontSize: 9, cellPadding: 2 },
+      });
+      const summaryEnd = (doc as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY;
+      autoTable(doc, {
+        startY: summaryEnd + 5,
+        head: [['Produit', 'Variante', 'Qté entrée', 'Qté vendue', 'Prix achat U.', 'Prix vente U.', 'Coût total vendu', "Chiffre d'affaires", 'Bénéfice']],
+        body: inv.rows.map(row => [row.productName, row.variantSize || '-', formatQty(row.quantityEntered), formatQty(row.quantitySold), money(row.unitCost), money(row.unitRevenue), money(row.cost), money(row.revenue), money(row.profit)].map(pdfText)),
+        foot: [['TOTAL', '-', '-', '-', '-', '-', money(inv.totalCost), money(inv.totalRevenue), money(inv.profit)]],
+        theme: 'grid',
+        headStyles: { fillColor: [165, 0, 32] },
+        footStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'bold' },
+        styles: { fontSize: 8, cellPadding: 2 },
+      });
+      const tableEnd = (doc as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY;
+      autoTable(doc, {
+        startY: tableEnd + 4,
+        body: [[pdfText('Le coût du DTF est estimé proportionnellement aux vêtements vendus de cette facture.')]],
+        theme: 'plain',
+        styles: { fontSize: 8 },
+      });
+      const safeName = (inv.invoiceNumber || 'sans_code').replace(/[\\/:*?"<>|]/g, '-').trim() || 'sans_code';
+      doc.save(`Benefices_${safeName}.pdf`);
+    } catch (error) {
+      console.error('Erreur export PDF :', error);
+      enqueueSnackbar('Impossible de générer le PDF des bénéfices', { variant: 'error' });
+    }
+  };
 
   const handleExportPdfZip = async () => {
-    if (stats.length === 0) return;
+    if (invoices.length === 0) return;
     setExporting(true);
     try {
       const doc = new jsPDF();
-      doc.text("Rapport des Bénéfices", 14, 15);
+      doc.text("Étude des Bénéfices par facture", 14, 15);
       if (dateFrom || dateTo) {
         doc.setFontSize(10);
-        doc.text(`Période : ${dateFrom || 'Début'} au ${dateTo || 'Aujourd\'hui'}`, 14, 22);
+        doc.text(`Ventes du ${dateFrom || 'Début'} au ${dateTo || 'Aujourd\'hui'}`, 14, 22);
       }
 
-      const tableData = stats.map(s => [
-        s.productName,
-        `${s.variantSize} / ${s.variantColor}`,
-        formatQty(s.quantitySold),
-        formatMoney(s.purchasePrice),
-        formatMoney(s.unitRevenue),
-        formatMoney(s.unitMargin),
-        formatMoney(s.profit)
-      ]);
+      let startY = 30;
+      for (const inv of invoices) {
+        const tableData = inv.rows.map(r => [
+          r.productName,
+          r.variantSize || '-',
+          formatQty(r.quantityEntered),
+          formatQty(r.quantitySold),
+          formatMoney(r.unitCost),
+          formatMoney(r.unitRevenue),
+          formatMoney(r.cost),
+          formatMoney(r.revenue),
+          formatMoney(r.profit),
+        ]);
+        const totalRow = [
+          'TOTAL', '-', '-', '-',
+          '-', '-',
+          formatMoney(inv.totalCost),
+          formatMoney(inv.totalRevenue),
+          formatMoney(inv.profit),
+        ];
 
-      tableData.push([
-        'TOTAL',
-        '-',
-        '-',
-        '-',
-        '-',
-        '-',
-        formatMoney(totals.profit)
-      ]);
-
-      (doc as any).autoTable({
-        startY: 30,
-        head: [['Produit', 'Variante', 'Qté', 'Prix Achat U.', 'Prix Revente U.', 'Marge U.', 'Bénéfice Total']],
-        body: tableData,
-        theme: 'grid',
-        headStyles: { fillColor: [211, 47, 47] },
-        foot: [tableData[tableData.length - 1]],
-        footStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'bold' }
-      });
+        autoTable(doc, {
+          startY,
+          head: [[
+            `Facture : ${inv.invoiceNumber || '(sans code)'} — ${inv.supplier || 'Fournisseur inconnu'}`,
+            '', '', '', '', '', '', '', ''
+          ]],
+          body: tableData,
+          theme: 'grid',
+          headStyles: { fillColor: [211, 47, 47], halign: 'left' },
+          foot: [totalRow],
+          footStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'bold' },
+          didDrawPage: () => {},
+        });
+        startY = (doc as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 12;
+        if (startY > 260) {
+          doc.addPage();
+          startY = 20;
+        }
+      }
 
       const pdfBlob = doc.output('blob');
-
       const zip = new JSZip();
-      zip.file(`Rapport_Benefices_${new Date().toISOString().split('T')[0]}.pdf`, pdfBlob);
-      
+      zip.file(`Benefices_par_facture_${new Date().toISOString().split('T')[0]}.pdf`, pdfBlob);
       const content = await zip.generateAsync({ type: 'blob' });
-      saveAs(content, `Export_Benefices_${new Date().toISOString().split('T')[0]}.zip`);
+      saveAs(content, `Export_Benefices_par_facture_${new Date().toISOString().split('T')[0]}.zip`);
     } catch (error) {
       console.error('Export error:', error);
     } finally {
@@ -153,15 +217,15 @@ export default function ProfitPage() {
     <Box sx={{ display: 'flex', height: '100vh', bgcolor: 'background.default', overflow: 'hidden' }}>
       <Sidebar />
       <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-        <Header title="Étude des Bénéfices" subtitle="Analyse de la rentabilité des produits" />
+        <Header title="Étude des Bénéfices" subtitle="Bénéfice par facture d'achat (ventes réalisées)" />
 
         <Box sx={{ flex: 1, overflow: 'auto', p: 3 }}>
           <Stack spacing={3}>
-            {/* Filters */}
+            {/* Filtres */}
             <Card sx={{ borderRadius: 0, border: '1px solid', borderColor: 'divider', boxShadow: 'none' }}>
-              <CardContent sx={{ display: 'flex', gap: 2, alignItems: 'center', py: 2 }}>
+              <CardContent sx={{ display: 'flex', gap: 2, alignItems: 'center', py: 2, flexWrap: 'wrap' }}>
                 <TextField
-                  label="Date de début"
+                  label="Ventes du"
                   type="date"
                   value={dateFrom}
                   onChange={(e) => setDateFrom(e.target.value)}
@@ -169,7 +233,7 @@ export default function ProfitPage() {
                   size="small"
                 />
                 <TextField
-                  label="Date de fin"
+                  label="au"
                   type="date"
                   value={dateTo}
                   onChange={(e) => setDateTo(e.target.value)}
@@ -179,108 +243,103 @@ export default function ProfitPage() {
                 <Box sx={{ flex: 1 }} />
                 <Button
                   variant="contained"
-                  color="error"
+                  color="primary"
                   onClick={handleExportPdfZip}
-                  disabled={exporting || stats.length === 0}
+                  disabled={exporting || invoices.length === 0}
                   startIcon={exporting ? <CircularProgress size={20} color="inherit" /> : <DownloadRoundedIcon />}
-                  sx={{ borderRadius: 0, fontWeight: 800 }}
+                  sx={{ borderRadius: 2.5, fontWeight: 700 }}
                 >
                   {exporting ? 'Exportation...' : 'Exporter PDF (.zip)'}
                 </Button>
               </CardContent>
             </Card>
 
-            {/* Dashboard Cards */}
-            <Grid container spacing={2}>
-              <Grid item xs={12} md={4}>
-                <Card sx={{ borderRadius: 0, border: '1px solid', borderColor: alpha(theme.palette.success.main, 0.2), bgcolor: alpha(theme.palette.success.main, 0.05) }}>
-                  <CardContent>
-                    <Stack direction="row" alignItems="center" spacing={2}>
-                      <Box sx={{ p: 1.5, bgcolor: alpha(theme.palette.success.main, 0.1), borderRadius: 2 }}>
-                        <AccountBalanceWalletRoundedIcon color="success" fontSize="large" />
-                      </Box>
-                      <Box>
-                        <Typography variant="body2" color="text.secondary" fontWeight={700}>Chiffre d'Affaires</Typography>
-                        <Typography variant="h5" fontWeight={900} color="success.main">{formatMoney(totals.revenue)}</Typography>
-                      </Box>
-                    </Stack>
-                  </CardContent>
-                </Card>
-              </Grid>
-              <Grid item xs={12} md={4}>
-                <Card sx={{ borderRadius: 0, border: '1px solid', borderColor: alpha(theme.palette.error.main, 0.2), bgcolor: alpha(theme.palette.error.main, 0.05) }}>
-                  <CardContent>
-                    <Stack direction="row" alignItems="center" spacing={2}>
-                      <Box sx={{ p: 1.5, bgcolor: alpha(theme.palette.error.main, 0.1), borderRadius: 2 }}>
-                        <MonetizationOnRoundedIcon color="error" fontSize="large" />
-                      </Box>
-                      <Box>
-                        <Typography variant="body2" color="text.secondary" fontWeight={700}>Coût d'Achat Total</Typography>
-                        <Typography variant="h5" fontWeight={900} color="error.main">{formatMoney(totals.cost)}</Typography>
-                      </Box>
-                    </Stack>
-                  </CardContent>
-                </Card>
-              </Grid>
-              <Grid item xs={12} md={4}>
-                <Card sx={{ borderRadius: 0, border: '1px solid', borderColor: alpha(theme.palette.primary.main, 0.2), bgcolor: alpha(theme.palette.primary.main, 0.05) }}>
-                  <CardContent>
-                    <Stack direction="row" alignItems="center" spacing={2}>
-                      <Box sx={{ p: 1.5, bgcolor: alpha(theme.palette.primary.main, 0.1), borderRadius: 2 }}>
-                        <TrendingUpRoundedIcon color="primary" fontSize="large" />
-                      </Box>
-                      <Box>
-                        <Typography variant="body2" color="text.secondary" fontWeight={700}>Bénéfice Net</Typography>
-                        <Typography variant="h5" fontWeight={900} color="primary.main">{formatMoney(totals.profit)}</Typography>
-                      </Box>
-                    </Stack>
-                  </CardContent>
-                </Card>
-              </Grid>
-            </Grid>
-
             {loading && <LinearProgress />}
 
-            {/* Table */}
-            <TableContainer component={Card} sx={{ borderRadius: 0, border: '1px solid', borderColor: 'divider', boxShadow: 'none' }}>
-              <Table>
-                <TableHead>
-                  <TableRow sx={{ bgcolor: alpha(theme.palette.error.main, 0.8) }}>
-                    <TableCell sx={{ color: 'white', fontWeight: 800 }}>Produit</TableCell>
-                    <TableCell sx={{ color: 'white', fontWeight: 800 }}>Variante</TableCell>
-                    <TableCell align="center" sx={{ color: 'white', fontWeight: 800 }}>Qté</TableCell>
-                    <TableCell align="right" sx={{ color: 'white', fontWeight: 800 }}>Prix Achat U.</TableCell>
-                    <TableCell align="right" sx={{ color: 'white', fontWeight: 800 }}>Prix Revente U.</TableCell>
-                    <TableCell align="right" sx={{ color: 'white', fontWeight: 800 }}>Marge U.</TableCell>
-                    <TableCell align="right" sx={{ color: 'white', fontWeight: 800 }}>Bénéfice Total</TableCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {stats.map((row, idx) => (
-                    <TableRow key={idx} hover>
-                      <TableCell sx={{ fontWeight: 700 }}>{row.productName}</TableCell>
-                      <TableCell>{row.variantSize} / {row.variantColor}</TableCell>
-                      <TableCell align="center">{formatQty(row.quantitySold)}</TableCell>
-                      <TableCell align="right" sx={{ color: 'text.secondary' }}>{formatMoney(row.purchasePrice)}</TableCell>
-                      <TableCell align="right" sx={{ color: 'text.secondary' }}>{formatMoney(row.unitRevenue)}</TableCell>
-                      <TableCell align="right" sx={{ color: 'success.main', fontWeight: 700 }}>{formatMoney(row.unitMargin)}</TableCell>
-                      <TableCell align="right" sx={{ color: 'primary.main', fontWeight: 900 }}>{formatMoney(row.profit)}</TableCell>
-                    </TableRow>
-                  ))}
-                  {stats.length > 0 && (
-                    <TableRow sx={{ bgcolor: alpha(theme.palette.primary.main, 0.05) }}>
-                      <TableCell colSpan={6} align="right" sx={{ fontWeight: 900, color: 'primary.main' }}>TOTAL BÉNÉFICE DES VENTES</TableCell>
-                      <TableCell align="right" sx={{ fontWeight: 900, color: 'primary.main', fontSize: '1.1rem' }}>{formatMoney(totals.profit)}</TableCell>
-                    </TableRow>
-                  )}
-                  {stats.length === 0 && !loading && (
-                    <TableRow>
-                      <TableCell colSpan={7} align="center" sx={{ py: 4 }}>Aucune donnée de vente pour cette période.</TableCell>
-                    </TableRow>
-                  )}
-                </TableBody>
-              </Table>
-            </TableContainer>
+            {/* Étude des bénéfices par facture */}
+            {invoices.map((inv) => {
+              const addedOn = String(inv.createdAt || '').replace('T', ' ').slice(0, 16);
+              const profitColor = inv.profit > 0 ? 'success.main' : inv.profit < 0 ? 'error.main' : 'text.secondary';
+              return (
+                <Card key={inv.invoiceId} sx={{ borderRadius: 0, border: '1px solid', borderColor: 'divider', boxShadow: 'none' }}>
+                  <CardContent>
+                    <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1.5, mb: 1.5 }}>
+                      <Typography variant="subtitle1" fontWeight={800}>
+                        {inv.invoiceNumber || '(sans code)'}
+                      </Typography>
+                      <Typography variant="body2" color="text.secondary">
+                        {inv.supplier ? `— ${inv.supplier}` : ''}
+                        {addedOn ? ` — ajoutée le ${addedOn}` : ''}
+                      </Typography>
+                      <Button size="small" variant="outlined" startIcon={<DownloadRoundedIcon />} onClick={() => exportInvoiceProfitPdf(inv)}>
+                        Exporter en PDF
+                      </Button>
+                      <Box sx={{ flex: 1 }} />
+                      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} alignItems={{ xs: 'flex-start', sm: 'center' }} sx={{ flexWrap: 'wrap' }}>
+                        <Typography variant="body2">
+                          CA vendu : <strong>{formatMoney(inv.totalRevenue)}</strong>
+                        </Typography>
+                        <Typography variant="body2">
+                          Coût vendu : <strong>{formatMoney(inv.totalCost)}</strong>
+                        </Typography>
+                        <Typography variant="body1" sx={{ color: profitColor, fontWeight: 900 }}>
+                          Bénéfice : {formatMoney(inv.profit)}
+                        </Typography>
+                      </Stack>
+                    </Box>
+
+                    <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                      Coût vendu : articles {formatMoney(inv.totalProductCost)} + DTF utilisé {formatMoney(inv.totalDtfCost)} + main-d’œuvre {formatMoney(inv.totalLaborCost)}.
+                      Le coût du DTF est estimé proportionnellement aux vêtements vendus de cette facture.
+                    </Typography>
+
+                    <TableContainer sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
+                      <Table size="small">
+                        <TableHead>
+                          <TableRow sx={{ bgcolor: alpha(theme.palette.error.main, 0.06) }}>
+                            <TableCell sx={{ fontWeight: 800 }}>Produit</TableCell>
+                            <TableCell sx={{ fontWeight: 800 }}>Variante</TableCell>
+                            <TableCell align="center" sx={{ fontWeight: 800 }}>Qté entrée</TableCell>
+                            <TableCell align="center" sx={{ fontWeight: 800 }}>Qté vendue</TableCell>
+                            <TableCell align="right" sx={{ fontWeight: 800 }}>Prix achat U.</TableCell>
+                            <TableCell align="right" sx={{ fontWeight: 800 }}>Prix vente U.</TableCell>
+                            <TableCell align="right" sx={{ fontWeight: 800 }}>Coût total vendu</TableCell>
+                            <TableCell align="right" sx={{ fontWeight: 800 }}>Chiffre d&apos;affaires</TableCell>
+                            <TableCell align="right" sx={{ fontWeight: 800 }}>Bénéfice</TableCell>
+                          </TableRow>
+                        </TableHead>
+                        <TableBody>
+                          {inv.rows.map((r) => (
+                            <TableRow key={r.itemId} hover>
+                              <TableCell sx={{ fontWeight: 700 }}>{r.productName}</TableCell>
+                              <TableCell>{r.variantSize || '-'}</TableCell>
+                              <TableCell align="center">{formatQty(r.quantityEntered)}</TableCell>
+                              <TableCell align="center">{formatQty(r.quantitySold)}</TableCell>
+                              <TableCell align="right" sx={{ color: 'text.secondary' }}>{formatMoney(r.unitCost)}</TableCell>
+                              <TableCell align="right" sx={{ color: 'text.secondary' }}>{formatMoney(r.unitRevenue)}</TableCell>
+                              <TableCell align="right" sx={{ color: 'error.main' }}>{formatMoney(r.cost)}</TableCell>
+                              <TableCell align="right">{formatMoney(r.revenue)}</TableCell>
+                              <TableCell align="right" sx={{ fontWeight: 900, color: r.profit > 0 ? 'success.main' : r.profit < 0 ? 'error.main' : 'text.secondary' }}>
+                                {formatMoney(r.profit)}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                          {inv.rows.length === 0 && (
+                            <TableRow>
+                              <TableCell colSpan={9} align="center">Aucun article sur cette facture</TableCell>
+                            </TableRow>
+                          )}
+                        </TableBody>
+                      </Table>
+                    </TableContainer>
+                  </CardContent>
+                </Card>
+              );
+            })}
+
+            {!loading && invoices.length === 0 && (
+              <Typography color="text.secondary">Aucune facture d&apos;achat enregistrée.</Typography>
+            )}
           </Stack>
         </Box>
       </Box>

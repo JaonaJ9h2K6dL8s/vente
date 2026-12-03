@@ -4,9 +4,9 @@ import { v4 as uuidv4 } from 'uuid';
 
 export async function POST(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const body = await request.json();
-    
+
     const { userId, username = '', importData } = body;
 
     if (!userId) {
@@ -20,14 +20,14 @@ export async function POST(request: NextRequest) {
     const now = new Date().toISOString();
     const archiveDate = now.slice(0, 10);
 
-    const transaction = db.transaction(() => {
+    const transaction = db.transaction(async () => {
       // 1. Archiver l'ancien stock actif pour cette entreprise
-      const activeProducts = db.prepare('SELECT id, name FROM products WHERE userId = ? AND isActive = 1').all(userId) as Array<{id: string, name: string}>;
-      
+      const activeProducts = await db.prepare('SELECT id, name FROM products WHERE userId = ? AND isActive = 1').all(userId) as Array<{id: string, name: string}>;
+
       for (const product of activeProducts) {
         const archivedName = product.name.startsWith('[ARCHIVE') ? product.name : `[ARCHIVE ${archiveDate}] ${product.name}`;
-        db.prepare('UPDATE products SET isActive = 0, name = ?, updatedAt = ? WHERE id = ?').run(archivedName, now, product.id);
-        db.prepare('UPDATE product_variants SET stock = 0 WHERE productId = ?').run(product.id);
+        await db.prepare('UPDATE products SET isActive = 0, name = ?, updatedAt = ? WHERE id = ?').run(archivedName, now, product.id);
+        await db.prepare('UPDATE product_variants SET stock = 0 WHERE productId = ?').run(product.id);
       }
 
       // 2. Insérer les nouveaux produits depuis le JSON importé
@@ -40,8 +40,8 @@ export async function POST(request: NextRequest) {
 
       for (const p of importData.produits) {
         const productId = uuidv4();
-        
-        insertProduct.run(
+
+        await insertProduct.run(
           productId,
           userId,
           p.id || '', // code
@@ -57,13 +57,13 @@ export async function POST(request: NextRequest) {
 
         // Grouper les codes par taille et couleur pour compter le stock
         const variantsMap = new Map<string, { size: string, color: string, count: number, codes: string[], sumPurchasePrices: number }>();
-        
+
         if (Array.isArray(p.codes)) {
           for (const codeItem of p.codes) {
             const size = codeItem.taille || 'Standard';
             const color = codeItem.couleur || 'Standard';
             const key = `${size}-${color}`;
-            
+
             if (!variantsMap.has(key)) {
               variantsMap.set(key, { size, color, count: 0, codes: [], sumPurchasePrices: 0 });
             }
@@ -87,11 +87,11 @@ export async function POST(request: NextRequest) {
 
         for (const [_, variantData] of variantsMap) {
           // Calcul de la moyenne du prix d'achat si différents prix unitaires existent pour les codes
-          const variantPurchasePrice = variantData.sumPurchasePrices > 0 && variantData.count > 0 
-            ? variantData.sumPurchasePrices / variantData.count 
+          const variantPurchasePrice = variantData.sumPurchasePrices > 0 && variantData.count > 0
+            ? variantData.sumPurchasePrices / variantData.count
             : globalPurchasePrice;
 
-          insertVariant.run(
+          await insertVariant.run(
             uuidv4(),
             productId,
             variantData.size,
@@ -105,12 +105,12 @@ export async function POST(request: NextRequest) {
       }
 
       // 3. Ajouter log d'activité
-      db.prepare(
+      await db.prepare(
         'INSERT INTO activity_logs (id, userId, username, action, entity, entityId, details) VALUES (?, ?, ?, ?, ?, ?, ?)'
       ).run(uuidv4(), userId, username, 'import', 'stock', 'all', `Importation complète de ${importData.produits.length} produits (Ancien stock archivé).`);
     });
 
-    transaction();
+    await transaction();
 
     return NextResponse.json({ success: true, message: 'Stock importé avec succès' });
 

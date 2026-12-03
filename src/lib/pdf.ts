@@ -117,7 +117,7 @@ export const exportFinanceReport = (orders: Order[], dateFrom: string, dateTo: s
       order.status === 'cancelled' ? 'Annulée' :
       order.status === 'paid' ? 'Payée' :
       order.status === 'shipping' ? 'En cours de livraison' :
-      order.status === 'pending' ? 'En attente' : 
+      order.status === 'pending' ? 'En attente payer' :
       order.status === 'confirmed' ? 'Confirmée' : order.status;
 
     const itemsSummary = (order.items || [])
@@ -166,12 +166,62 @@ export const exportFinanceReport = (orders: Order[], dateFrom: string, dateTo: s
       const pageCount = doc.getNumberOfPages();
       doc.setFontSize(8);
       doc.text(
-        `Page ${pageCount}`, 
-        doc.internal.pageSize.width - 20, 
+        `Page ${pageCount}`,
+        doc.internal.pageSize.width - 20,
         doc.internal.pageSize.height - 10
       );
     }
   });
+
+  // Détail agrégé par article livré (commandes Livrées / Payées)
+  const articleMap = new Map<string, { productName: string; variantLabel: string; quantity: number; amount: number }>();
+  orders
+    .filter(o => o.status === 'delivered' || o.status === 'paid')
+    .forEach(o => {
+      (o.items || []).forEach(item => {
+        if (!item.quantity) return;
+        const variantLabel = `${(item as { variantSize?: string }).variantSize || ''} ${(item as { variantColor?: string }).variantColor || ''}`.trim();
+        const key = `${item.productName}__${variantLabel}`;
+        const amount = Number(item.unitPrice || 0) * item.quantity;
+        const existing = articleMap.get(key);
+        if (existing) {
+          existing.quantity += item.quantity;
+          existing.amount += amount;
+        } else {
+          articleMap.set(key, { productName: item.productName, variantLabel, quantity: item.quantity, amount });
+        }
+      });
+    });
+
+  if (articleMap.size > 0) {
+    const lastTableY = ((doc as unknown) as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || y + 20;
+    autoTable(doc, {
+      startY: lastTableY + 8,
+      head: [['Produit livré', 'Variante', 'Quantité livrée', 'Montant']],
+      body: Array.from(articleMap.values()).map(row => [
+        row.productName,
+        row.variantLabel || '-',
+        String(row.quantity),
+        `${formatCurrency(row.amount)} MGA`,
+      ]),
+      theme: 'grid',
+      styles: { fontSize: 9, cellPadding: 3 },
+      headStyles: { fillColor: [16, 185, 129], textColor: 255, fontStyle: 'bold' },
+      columnStyles: {
+        2: { halign: 'center', cellWidth: 26 },
+        3: { halign: 'right', cellWidth: 30 },
+      },
+      didDrawPage: () => {
+        const pageCount = doc.getNumberOfPages();
+        doc.setFontSize(8);
+        doc.text(
+          `Page ${pageCount}`,
+          doc.internal.pageSize.width - 20,
+          doc.internal.pageSize.height - 10
+        );
+      }
+    });
+  }
 
   // Save the PDF
   doc.save(`transactions_${dateFrom}_${dateTo}.pdf`);

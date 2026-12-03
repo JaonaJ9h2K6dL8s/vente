@@ -21,6 +21,7 @@ import {
   ExpandMore,
   ExpandLess,
   History as HistoryIcon,
+  LocalOffer,
   Download,
   PictureAsPdf,
   Edit,
@@ -79,12 +80,45 @@ interface OrderItemForm {
   productId: string;
   variantId: string;
   quantity: number;
-  codes: string[];
+  codes?: string[];
+  invoiceId?: string;
+  specialOfferId?: string;
+}
+
+interface PurchaseInvoiceOption {
+  id: string;
+  invoiceNumber: string;
+  invoiceDate: string;
+  items: Array<{ productId: string; variantId: string; currentStock: number }>;
+}
+
+interface SpecialOfferItem {
+  productId: string;
+  productName: string;
+  variantId: string;
+  variantSize: string;
+  variantColor: string;
+  quantity: number;
+  unitPrice: number;
+  totalPrice: number;
 }
 
 interface SpecialOfferRow {
+  id: string;
   productId: string;
-  bundleQuantity?: number;
+  variantId: string;
+  name: string;
+  sourceInvoiceId: string;
+  subtotalAmount: number;
+  discountAmount: number;
+  finalAmount: number;
+  availableQuantity: number;
+  items: SpecialOfferItem[];
+}
+
+interface SpecialOfferFormItem {
+  variantId: string;
+  quantity: number;
 }
 
 const DELIVERY_FEE = 4000;
@@ -201,6 +235,14 @@ export default function LiveSalesPage() {
   // Form state
   const [selectedClient, setSelectedClient] = useState<Client | string | null>(null);
   const [orderItems, setOrderItems] = useState<OrderItemForm[]>([{ productId: '', variantId: '', quantity: 1 }]);
+  const [purchaseInvoices, setPurchaseInvoices] = useState<PurchaseInvoiceOption[]>([]);
+  const [specialOffers, setSpecialOffers] = useState<SpecialOfferRow[]>([]);
+  const [offerDialogOpen, setOfferDialogOpen] = useState(false);
+  const [offerInvoiceId, setOfferInvoiceId] = useState('');
+  const [offerName, setOfferName] = useState('');
+  const [offerDiscount, setOfferDiscount] = useState(0);
+  const [offerItems, setOfferItems] = useState<SpecialOfferFormItem[]>([{ variantId: '', quantity: 1 }]);
+  const [isSavingOffer, setIsSavingOffer] = useState(false);
   const [clientInputValue, setClientInputValue] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [elapsedTime, setElapsedTime] = useState('00:00:00');
@@ -285,12 +327,13 @@ export default function LiveSalesPage() {
       if (!silent) {
         setLoading(true);
       }
-      const [sessionRes, clientsRes, productsRes, pastSessionsRes, specialOffersRes] = await Promise.all([
+      const [sessionRes, clientsRes, productsRes, pastSessionsRes, specialOffersRes, invoicesRes] = await Promise.all([
         fetch(`/api/live-sales?active=true&userId=${selectedUserId}`),
         fetch(`/api/clients?limit=1000&userId=${selectedUserId}`),
         fetch(`/api/products?limit=1000&userId=${selectedUserId}`),
         fetch(`/api/live-sales?active=false&userId=${selectedUserId}`),
         fetch(`/api/special-offers?mode=offers&userId=${selectedUserId}`),
+        fetch(`/api/purchase-invoices?userId=${selectedUserId}`),
       ]);
 
       const sessionData = await sessionRes.json();
@@ -306,20 +349,35 @@ export default function LiveSalesPage() {
 
       const clientsData = await clientsRes.json();
       const productsData = await productsRes.json();
+      const productList = (Array.isArray(productsData.products) ? productsData.products : [])
+        .filter((product: Product) => product.category?.trim().toLowerCase() !== 'print dtf');
       const pastSessionsData = await pastSessionsRes.json();
       const specialOffersData = await specialOffersRes.json();
       if (clientsRes.ok) setClients(clientsData.clients || []);
-      if (productsRes.ok) setProducts(productsData.products || []);
+      if (productsRes.ok) setProducts(productList);
       if (pastSessionsRes.ok) setPastSessions(pastSessionsData || []);
+      if (invoicesRes.ok) {
+        const invoicesData = await invoicesRes.json().catch(() => ({}));
+        setPurchaseInvoices(
+          Array.isArray(invoicesData?.invoices)
+            ? invoicesData.invoices.map((inv: any) => ({
+                id: inv.id,
+                invoiceNumber: inv.invoiceNumber || '',
+                invoiceDate: inv.invoiceDate || '',
+                items: Array.isArray(inv.items) ? inv.items.map((it: { productId: string; variantId: string; currentStock: number }) => ({ productId: it.productId, variantId: it.variantId, currentStock: Number(it.currentStock || 0) })) : [],
+              }))
+            : []
+        );
+      }
       if (specialOffersRes.ok) {
         const offers = Array.isArray(specialOffersData.offers) ? (specialOffersData.offers as SpecialOfferRow[]) : [];
+        setSpecialOffers(offers);
         const map: Record<string, number> = {};
         offers.forEach((offer) => {
-          map[offer.productId] = Math.max(1, Number(offer.bundleQuantity || 0));
+          map[offer.productId] = Math.max(1, Number(offer.items?.reduce((sum, offerItem) => sum + Number(offerItem.quantity || 0), 0) || 0));
         });
         setOfferBundleQtyByProductId(map);
       }
-      const productList = Array.isArray(productsData.products) ? productsData.products : [];
       const availableMap: Record<string, number> = {};
       const variantIds: string[] = [];
       productList.forEach((product: Product) => {
@@ -329,6 +387,11 @@ export default function LiveSalesPage() {
           availableMap[variant.id] = Number(variant.stock || 0);
         });
       });
+      if (Array.isArray(specialOffersData.offers)) {
+        (specialOffersData.offers as SpecialOfferRow[]).forEach((offer) => {
+          availableMap[offer.variantId] = Number(offer.availableQuantity || 0);
+        });
+      }
       setAllowedVariantIds(new Set(variantIds));
       setAllowedOutQuantities(availableMap);
 
@@ -988,7 +1051,7 @@ export default function LiveSalesPage() {
     }
     
     // Validate items
-    const expandedItems: Array<{productId: string; variantId: string; quantity: number; code?: string}> = [];
+    const expandedItems: Array<{productId: string; variantId: string; quantity: number; code?: string; invoiceId?: string; specialOfferId?: string}> = [];
     for (const item of orderItems) {
       if (!item.productId || !item.variantId) continue;
       if (item.codes && item.codes.length > 0) {
@@ -998,7 +1061,8 @@ export default function LiveSalesPage() {
               productId: item.productId,
               variantId: item.variantId,
               quantity: 1,
-              code: code.trim()
+              code: code.trim(),
+              invoiceId: item.invoiceId || '',
             });
           }
         }
@@ -1006,13 +1070,27 @@ export default function LiveSalesPage() {
         expandedItems.push({
           productId: item.productId,
           variantId: item.variantId,
-          quantity: item.quantity
+          quantity: item.quantity,
+          invoiceId: item.invoiceId || '',
+          ...(item.specialOfferId ? { specialOfferId: item.specialOfferId } : {}),
         });
       }
     }
 
     if (expandedItems.length === 0) {
       enqueueSnackbar('Veuillez ajouter au moins un article', { variant: 'warning' });
+      return;
+    }
+
+    const invalidInvoiceSelection = orderItems.some((item) =>
+      item.variantId && (item.specialOfferId
+        ? !specialOffers.some((offer) => offer.id === item.specialOfferId && offer.sourceInvoiceId === item.invoiceId)
+        : !purchaseInvoices.some((invoice) =>
+            invoice.id === item.invoiceId && invoice.items.some((invoiceItem) => invoiceItem.variantId === item.variantId)
+          ))
+    );
+    if (invalidInvoiceSelection) {
+      enqueueSnackbar('Sélectionnez la facture source de chaque article', { variant: 'warning' });
       return;
     }
 
@@ -1116,6 +1194,7 @@ export default function LiveSalesPage() {
       setClientInputValue(''); // Reset input value
       setOrderItems([{ productId: '', variantId: '', quantity: 1, codes: [] }]);
       enqueueSnackbar('Commande ajoutée', { variant: 'success' });
+      await fetchData({ silent: true });
     } catch {
       enqueueSnackbar('Erreur lors de l\'ajout de la commande', { variant: 'error' });
     } finally {
@@ -1134,6 +1213,11 @@ export default function LiveSalesPage() {
     setOrderItems(updated);
   };
 
+  const invoiceOptionLabel = (inv: PurchaseInvoiceOption) => {
+    const date = inv.invoiceDate ? inv.invoiceDate.slice(0, 16).replace('T', ' ') : '';
+    return `${inv.invoiceNumber || '(sans code)'}${date ? ` — ajoutée le ${date}` : ''}`;
+  };
+
   const allowedProductIds = useMemo(() => {
     return new Set(
       products
@@ -1144,7 +1228,7 @@ export default function LiveSalesPage() {
 
   const articleGroups = useMemo(() => {
     return products
-      .filter((product) => allowedProductIds.has(product.id))
+      .filter((product) => allowedProductIds.has(product.id) && !(product as Product & { isSpecialOffer?: boolean }).isSpecialOffer)
       .map((product) => ({
         product,
         variants: (product.variants || [])
@@ -1182,6 +1266,26 @@ export default function LiveSalesPage() {
       .sort((a, b) => a.label.localeCompare(b.label, 'fr'));
   }, [articleGroups]);
 
+  const articleCategoryGroupsForInvoice = useCallback((invoiceId: string) => {
+    if (!invoiceId) return [];
+    const invoice = purchaseInvoices.find((item) => item.id === invoiceId);
+    if (!invoice) return [];
+    const invoiceVariantIds = new Set(invoice.items.map((item) => item.variantId));
+    return articleCategoryGroups
+      .map((group) => ({
+        ...group,
+        items: group.items.filter(({ variant }) => invoiceVariantIds.has(variant.id)),
+      }))
+      .filter((group) => group.items.length > 0);
+  }, [purchaseInvoices, articleCategoryGroups]);
+
+  const invoiceStock = useCallback((invoiceId: string, variantId: string) => {
+    const invoice = purchaseInvoices.find((item) => item.id === invoiceId);
+    return (invoice?.items || [])
+      .filter((item) => item.variantId === variantId)
+      .reduce((total, item) => total + item.currentStock, 0);
+  }, [purchaseInvoices]);
+
   const variantProductMap = useMemo(() => {
     const map: Record<string, string> = {};
     articleGroups.forEach((group) => {
@@ -1202,6 +1306,62 @@ export default function LiveSalesPage() {
     return map;
   }, [articleGroups]);
 
+  const offerFormSubtotal = offerItems.reduce((sum, item) => {
+    const variant = variantDetailsMap[item.variantId];
+    return sum + Number(variant?.price || 0) * Math.max(0, Number(item.quantity || 0));
+  }, 0);
+
+  const handleSaveSpecialOffer = async () => {
+    if (!selectedUserId || !offerInvoiceId || !offerName.trim()) {
+      enqueueSnackbar('Choisissez la facture et indiquez le nom de l’offre', { variant: 'warning' });
+      return;
+    }
+    const items = offerItems
+      .filter((item) => item.variantId && Number(item.quantity) > 0)
+      .map((item) => ({
+        productId: variantProductMap[item.variantId] || '',
+        variantId: item.variantId,
+        quantity: Math.floor(Number(item.quantity)),
+      }));
+    if (items.length === 0 || items.some((item) => !item.productId || !Number.isInteger(item.quantity))) {
+      enqueueSnackbar('Ajoutez au moins un article valide de la facture', { variant: 'warning' });
+      return;
+    }
+    if (offerDiscount < 0 || offerDiscount > offerFormSubtotal) {
+      enqueueSnackbar('La remise doit être comprise entre 0 et le sous-total', { variant: 'warning' });
+      return;
+    }
+
+    setIsSavingOffer(true);
+    try {
+      const response = await fetch('/api/special-offers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: selectedUserId,
+          username: user?.username || '',
+          sourceInvoiceId: offerInvoiceId,
+          offerName: offerName.trim(),
+          discountAmount: Number(offerDiscount),
+          items,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Erreur lors de la création de l’offre');
+
+      setOfferDialogOpen(false);
+      setOfferName('');
+      setOfferDiscount(0);
+      setOfferItems([{ variantId: '', quantity: 1 }]);
+      enqueueSnackbar('Offre spéciale enregistrée et disponible dans la sélection', { variant: 'success' });
+      await fetchData({ silent: true });
+    } catch (error) {
+      enqueueSnackbar(error instanceof Error ? error.message : 'Erreur lors de la création de l’offre', { variant: 'error' });
+    } finally {
+      setIsSavingOffer(false);
+    }
+  };
+
   const getProductVariants = (productId: string) => {
     const product = products.find((p) => p.id === productId);
     return (product?.variants || []).filter((variant) => allowedVariantIds.has(variant.id));
@@ -1209,6 +1369,10 @@ export default function LiveSalesPage() {
 
   const currentOrderTotal = orderItems.reduce((sum, item) => {
     if (!item.variantId) return sum;
+    if (item.specialOfferId) {
+      const offer = specialOffers.find((candidate) => candidate.id === item.specialOfferId);
+      return sum + Number(offer?.finalAmount || 0) * Math.max(1, Number(item.quantity || 1));
+    }
     const product = products.find(p => p.id === item.productId);
     const variant = product?.variants?.find(v => v.id === item.variantId);
     
@@ -1399,7 +1563,7 @@ export default function LiveSalesPage() {
                   </CardContent>
                 </Card>
               </Grid>
-              <Grid size={{ xs: 4, md: 2 }}>
+              <Grid size={{ xs: 12, sm: 4, md: 2 }}>
                 <StatCard
                   title="Commandes"
                   value={filteredSessionOrders.length}
@@ -1408,7 +1572,7 @@ export default function LiveSalesPage() {
                   bgColor="#E8F5F1"
                 />
               </Grid>
-              <Grid size={{ xs: 4, md: 2 }}>
+              <Grid size={{ xs: 12, sm: 4, md: 2 }}>
                 <StatCard
                   title="Recettes"
                   value={`${filteredTotalRevenue.toLocaleString('fr-FR')} Ar`}
@@ -1417,7 +1581,7 @@ export default function LiveSalesPage() {
                   bgColor="#F3F0FF"
                 />
               </Grid>
-              <Grid size={{ xs: 4, md: 2 }}>
+              <Grid size={{ xs: 12, sm: 4, md: 2 }}>
                 <StatCard
                   title="Recette d'article"
                   value={totalItemsLive}
@@ -1458,39 +1622,118 @@ export default function LiveSalesPage() {
                           <Box key={index} sx={{ display: 'flex', gap: 1, mb: 2, alignItems: 'flex-start' }}>
                             <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 1 }}>
                               <FormControl fullWidth size="small">
-                                <InputLabel>Article</InputLabel>
+                                <InputLabel>Facture (source)</InputLabel>
                                 <Select
-                                  value={item.variantId}
-                                  label="Article"
+                                  value={item.invoiceId || ''}
+                                  label="Facture (source)"
                                   onChange={(e) => {
-                                    const nextVariantId = e.target.value;
-                                    const nextProductId = variantProductMap[nextVariantId] || '';
                                     const updated = [...orderItems];
-                                    updated[index] = { ...updated[index], productId: nextProductId, variantId: nextVariantId };
+                                    updated[index] = {
+                                      ...updated[index],
+                                      invoiceId: e.target.value,
+                                      productId: '',
+                                      variantId: '',
+                                      specialOfferId: undefined,
+                                      codes: [],
+                                    };
                                     setOrderItems(updated);
                                   }}
                                   MenuProps={{ PaperProps: { style: { maxHeight: 420 } } }}
                                 >
-                                  {articleGroups.length === 0 && (
-                                    <MenuItem disabled value="">
-                                      Aucun article actif disponible
-                                    </MenuItem>
-                                  )}
-                                  {articleCategoryGroups.flatMap((group) => [
-                                    <ListSubheader key={`group-${group.key}`}>
-                                      Catégorie : {group.label}
-                                    </ListSubheader>,
-                                    ...group.items.map(({ product, variant }) => (
-                                      <MenuItem key={variant.id} value={variant.id}>
-                                        {`${product.name} ${variant.size} ${variant.color}`.trim()} (stock: {allowedOutQuantities[variant.id] ?? 0})
-                                      </MenuItem>
-                                    )),
-                                  ])}
+                                  <MenuItem value="">— Choisir une facture —</MenuItem>
+                                  {purchaseInvoices.map((inv) => (
+                                    <MenuItem key={inv.id} value={inv.id}>{invoiceOptionLabel(inv)}</MenuItem>
+                                  ))}
                                 </Select>
                               </FormControl>
+                              <Button
+                                variant="outlined"
+                                size="small"
+                                startIcon={<LocalOffer />}
+                                disabled={!item.invoiceId}
+                                onClick={() => {
+                                  setOfferInvoiceId(item.invoiceId || '');
+                                  setOfferName('');
+                                  setOfferDiscount(0);
+                                  setOfferItems([{ variantId: '', quantity: 1 }]);
+                                  setOfferDialogOpen(true);
+                                }}
+                              >
+                                Offre spéciale
+                              </Button>
+                              <FormControl fullWidth size="small">
+                                <InputLabel>Offre spéciale enregistrée</InputLabel>
+                                <Select
+                                  value={item.specialOfferId || ''}
+                                  label="Offre spéciale enregistrée"
+                                  disabled={!item.invoiceId}
+                                  onChange={(e) => {
+                                    const offerId = e.target.value;
+                                    const offer = specialOffers.find((candidate) => candidate.id === offerId);
+                                    const updated = [...orderItems];
+                                    updated[index] = offer
+                                      ? { ...updated[index], productId: offer.productId, variantId: offer.variantId, quantity: 1, specialOfferId: offer.id, codes: [] }
+                                      : { ...updated[index], productId: '', variantId: '', specialOfferId: undefined, codes: [] };
+                                    setOrderItems(updated);
+                                  }}
+                                >
+                                  <MenuItem value="">— Aucune offre spéciale —</MenuItem>
+                                  {specialOffers
+                                    .filter((offer) => offer.sourceInvoiceId === item.invoiceId && offer.availableQuantity > 0)
+                                    .map((offer) => (
+                                      <MenuItem key={offer.id} value={offer.id}>
+                                        {offer.name} — {Number(offer.finalAmount).toLocaleString('fr-FR')} Ar ({offer.availableQuantity} disponible(s))
+                                      </MenuItem>
+                                    ))}
+                                </Select>
+                              </FormControl>
+                              {item.specialOfferId ? (
+                                <Card variant="outlined" sx={{ p: 1.5, bgcolor: 'success.50' }}>
+                                  <Typography variant="body2" fontWeight={700}>
+                                    {specialOffers.find((offer) => offer.id === item.specialOfferId)?.name || 'Offre spéciale'}
+                                  </Typography>
+                                  <Typography variant="caption" color="text.secondary">
+                                    {specialOffers.find((offer) => offer.id === item.specialOfferId)?.items.map((offerItem) => `${offerItem.quantity} × ${offerItem.productName} ${offerItem.variantSize}`).join(' · ')}
+                                  </Typography>
+                                </Card>
+                              ) : (
+                              <FormControl fullWidth size="small">
+                                <InputLabel>Article</InputLabel>
+                                <Select
+                                  value={item.variantId}
+                                  label="Article"
+                                  disabled={!item.invoiceId}
+                                  onChange={(e) => {
+                                    const nextVariantId = e.target.value;
+                                    const nextProductId = variantProductMap[nextVariantId] || '';
+                                    const updated = [...orderItems];
+                                    updated[index] = { ...updated[index], productId: nextProductId, variantId: nextVariantId, specialOfferId: undefined, codes: [] };
+                                    setOrderItems(updated);
+                                  }}
+                                  MenuProps={{ PaperProps: { style: { maxHeight: 420 } } }}
+                                >
+                                  {!item.invoiceId ? (
+                                    <MenuItem disabled value="">Sélectionnez d’abord une facture</MenuItem>
+                                  ) : articleCategoryGroupsForInvoice(item.invoiceId).length === 0 ? (
+                                    <MenuItem disabled value="">Aucun article vendable dans cette facture</MenuItem>
+                                  ) : (
+                                    articleCategoryGroupsForInvoice(item.invoiceId).flatMap((group) => [
+                                      <ListSubheader key={`group-${group.key}`}>
+                                        Catégorie : {group.label}
+                                      </ListSubheader>,
+                                      ...group.items.map(({ product, variant }) => (
+                                        <MenuItem key={variant.id} value={variant.id}>
+                                          {`${product.name} ${variant.size} ${variant.color}`.trim()} (stock facture : {invoiceStock(item.invoiceId || '', variant.id)})
+                                        </MenuItem>
+                                      )),
+                                    ])
+                                  )}
+                                </Select>
+                              </FormControl>
+                              )}
                               <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
                                 {(() => {
-                                  const hasCodes = item.variantId && variantDetailsMap[item.variantId]?.sku;
+                                  const hasCodes = item.variantId && !item.specialOfferId && variantDetailsMap[item.variantId]?.sku;
                                   const usedCodes = variantDetailsMap[item.variantId]?.usedCodes || [];
                                   const otherLinesCodes = orderItems.filter((_, i) => i !== index && _.variantId === item.variantId).flatMap(_ => _.codes || []);
                                   const availableCodes = hasCodes
@@ -1609,7 +1852,7 @@ export default function LiveSalesPage() {
               <Grid size={{ xs: 12, md: 7 }}>
                 <Card sx={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
                   <CardContent sx={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
-                    <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1 }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 2, mb: 1 }}>
                       <Typography variant="h6" fontWeight={600} sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                         <Receipt color="secondary" /> Commandes de la session
                       </Typography>
@@ -1701,37 +1944,68 @@ export default function LiveSalesPage() {
                                               <TableHead>
                                                 <TableRow>
                                                   <TableCell>Heure</TableCell>
-                                                  <TableCell>Articles</TableCell>
+                                                  <TableCell>Article vendu</TableCell>
+                                                  <TableCell align="center">Qté</TableCell>
+                                                  <TableCell align="right">Prix unitaire</TableCell>
                                                   <TableCell align="right">Montant</TableCell>
                                                   <TableCell align="center">Statut</TableCell>
                                                   <TableCell align="center">Actions</TableCell>
                                                 </TableRow>
                                               </TableHead>
                                               <TableBody>
-                                                {group.orders.map((order) => (
-                                                  <TableRow key={order.id}>
-                                                    <TableCell component="th" scope="row">
-                                                      {new Date(order.createdAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
-                                                    </TableCell>
-                                                    <TableCell>
-                                                      {order.items?.map((i) => `${getRealItemQuantity(i.productId, i.quantity)}x ${i.productName}`).join(', ')}
-                                                    </TableCell>
-                                                    <TableCell align="right">{order.totalAmount.toLocaleString('fr-FR')} Ar</TableCell>
-                                                    <TableCell align="center">
-                                                      <StatusChip status={order.status} />
-                                                    </TableCell>
-                                                    <TableCell align="center">
-                                                      <Box sx={{ display: 'flex', justifyContent: 'center' }}>
-                                                        <IconButton size="small" color="primary" onClick={() => handleOpenEditOrder(order)}>
-                                                          <Edit fontSize="small" />
-                                                        </IconButton>
-                                                        <IconButton size="small" color="error" onClick={() => confirmDeleteOrder(order)}>
-                                                          <Delete fontSize="small" />
-                                                        </IconButton>
-                                                      </Box>
-                                                    </TableCell>
-                                                  </TableRow>
-                                                ))}
+                                                {group.orders.map((order) => {
+                                                  const orderItems = order.items || [];
+                                                  const rowCount = Math.max(orderItems.length, 1);
+                                                  return orderItems.map((item, itemIdx) => (
+                                                    <TableRow key={`${order.id}-${item.id || itemIdx}`}>
+                                                      {itemIdx === 0 && (
+                                                        <>
+                                                          <TableCell
+                                                            component="th" scope="row"
+                                                            rowSpan={rowCount}
+                                                            sx={{ verticalAlign: 'top' }}
+                                                          >
+                                                            {new Date(order.createdAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
+                                                          </TableCell>
+                                                        </>
+                                                      )}
+                                                      <TableCell>
+                                                        <Typography variant="body2" fontWeight={600}>
+                                                          {getRealItemQuantity(item.productId, item.quantity)}x {item.productName}
+                                                        </Typography>
+                                                        {[item.variantSize, item.variantColor].filter(Boolean).length > 0 && (
+                                                          <Typography variant="caption" color="text.secondary" display="block">
+                                                            {[item.variantSize, item.variantColor].filter(Boolean).join(' / ')}
+                                                          </Typography>
+                                                        )}
+                                                      </TableCell>
+                                                      <TableCell align="center">{getRealItemQuantity(item.productId, item.quantity)}</TableCell>
+                                                      <TableCell align="right">{Number(item.unitPrice || 0).toLocaleString('fr-FR')} Ar</TableCell>
+                                                      <TableCell align="right">
+                                                        <Typography variant="body2" fontWeight={700}>
+                                                          {Number(item.totalPrice || item.unitPrice * item.quantity || 0).toLocaleString('fr-FR')} Ar
+                                                        </Typography>
+                                                      </TableCell>
+                                                      {itemIdx === 0 && (
+                                                        <>
+                                                          <TableCell align="center" rowSpan={rowCount} sx={{ verticalAlign: 'top' }}>
+                                                            <StatusChip status={order.status} />
+                                                          </TableCell>
+                                                          <TableCell align="center" rowSpan={rowCount} sx={{ verticalAlign: 'top' }}>
+                                                            <Box sx={{ display: 'flex', justifyContent: 'center' }}>
+                                                              <IconButton size="small" color="primary" onClick={() => handleOpenEditOrder(order)}>
+                                                                <Edit fontSize="small" />
+                                                              </IconButton>
+                                                              <IconButton size="small" color="error" onClick={() => confirmDeleteOrder(order)}>
+                                                                <Delete fontSize="small" />
+                                                              </IconButton>
+                                                            </Box>
+                                                          </TableCell>
+                                                        </>
+                                                      )}
+                                                    </TableRow>
+                                                  ));
+                                                })}
                                               </TableBody>
                                             </Table>
                                           </Box>
@@ -1752,6 +2026,115 @@ export default function LiveSalesPage() {
             </Grid>
           </Box>
         )}
+
+        <Dialog open={offerDialogOpen} onClose={() => !isSavingOffer && setOfferDialogOpen(false)} maxWidth="sm" fullWidth>
+          <DialogTitle>Créer une offre spéciale</DialogTitle>
+          <DialogContent dividers>
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: 1 }}>
+              <TextField
+                label="Nom de l’offre"
+                value={offerName}
+                onChange={(event) => setOfferName(event.target.value)}
+                fullWidth
+                required
+              />
+              <FormControl fullWidth size="small">
+                <InputLabel>Facture source</InputLabel>
+                <Select
+                  value={offerInvoiceId}
+                  label="Facture source"
+                  onChange={(event) => {
+                    setOfferInvoiceId(event.target.value);
+                    setOfferItems([{ variantId: '', quantity: 1 }]);
+                  }}
+                >
+                  {purchaseInvoices.map((invoice) => (
+                    <MenuItem key={invoice.id} value={invoice.id}>{invoiceOptionLabel(invoice)}</MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
+              <Typography variant="subtitle2" fontWeight={600}>Articles inclus dans l’offre</Typography>
+              {offerItems.map((offerItem, index) => (
+                <Box key={index} sx={{ display: 'flex', gap: 1, alignItems: 'flex-start' }}>
+                  <FormControl fullWidth size="small">
+                    <InputLabel>Article</InputLabel>
+                    <Select
+                      value={offerItem.variantId}
+                      label="Article"
+                      disabled={!offerInvoiceId}
+                      onChange={(event) => {
+                        const next = [...offerItems];
+                        next[index] = { ...next[index], variantId: event.target.value };
+                        setOfferItems(next);
+                      }}
+                      MenuProps={{ PaperProps: { style: { maxHeight: 420 } } }}
+                    >
+                      {articleCategoryGroupsForInvoice(offerInvoiceId).flatMap((group) => [
+                        <ListSubheader key={`offer-group-${group.key}`}>Catégorie : {group.label}</ListSubheader>,
+                        ...group.items.map(({ product, variant }) => (
+                          <MenuItem key={variant.id} value={variant.id}>
+                            {`${product.name} ${variant.size} ${variant.color}`.trim()} — {variant.price.toLocaleString('fr-FR')} Ar (stock facture : {invoiceStock(offerInvoiceId, variant.id)})
+                          </MenuItem>
+                        )),
+                      ])}
+                    </Select>
+                  </FormControl>
+                  <TextField
+                    label="Qté"
+                    type="number"
+                    size="small"
+                    value={offerItem.quantity}
+                    onChange={(event) => {
+                      const next = [...offerItems];
+                      next[index] = { ...next[index], quantity: Math.max(1, Math.floor(Number(event.target.value) || 1)) };
+                      setOfferItems(next);
+                    }}
+                    inputProps={{ min: 1, step: 1 }}
+                    sx={{ width: 100 }}
+                  />
+                  {offerItems.length > 1 && (
+                    <IconButton color="error" onClick={() => setOfferItems(offerItems.filter((_, itemIndex) => itemIndex !== index))}>
+                      <Delete />
+                    </IconButton>
+                  )}
+                </Box>
+              ))}
+              <Button
+                startIcon={<Add />}
+                size="small"
+                variant="outlined"
+                onClick={() => setOfferItems([...offerItems, { variantId: '', quantity: 1 }])}
+                disabled={!offerInvoiceId}
+                sx={{ alignSelf: 'flex-start' }}
+              >
+                Ajouter un article
+              </Button>
+              <TextField
+                label="Remise sur le total (Ar)"
+                type="number"
+                value={offerDiscount}
+                onChange={(event) => setOfferDiscount(Math.max(0, Number(event.target.value) || 0))}
+                inputProps={{ min: 0, max: offerFormSubtotal, step: 100 }}
+                fullWidth
+              />
+              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', bgcolor: 'action.hover', borderRadius: 1, p: 1.5 }}>
+                <Typography variant="body2">Sous-total : {offerFormSubtotal.toLocaleString('fr-FR')} Ar</Typography>
+                <Typography variant="subtitle2" fontWeight={700}>Total offre : {Math.max(0, offerFormSubtotal - offerDiscount).toLocaleString('fr-FR')} Ar</Typography>
+              </Box>
+            </Box>
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={() => setOfferDialogOpen(false)} disabled={isSavingOffer}>Annuler</Button>
+            <Button
+              onClick={handleSaveSpecialOffer}
+              variant="contained"
+              disabled={isSavingOffer || offerFormSubtotal <= 0}
+              startIcon={isSavingOffer ? <CircularProgress size={18} color="inherit" /> : <LocalOffer />}
+            >
+              {isSavingOffer ? 'Enregistrement...' : 'Enregistrer l’offre'}
+            </Button>
+          </DialogActions>
+        </Dialog>
 
         {/* Start Session Dialog */}
         <Dialog open={startDialogOpen} onClose={() => setStartDialogOpen(false)}>

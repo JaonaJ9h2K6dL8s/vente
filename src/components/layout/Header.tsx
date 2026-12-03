@@ -2,263 +2,127 @@
 
 import { flattenMenuItems, menuSections } from '@/components/layout/Sidebar';
 import { useAuthStore } from '@/stores/authStore';
-import { useThemeStore } from '@/stores/themeStore';
-import type { User } from '@/types';
-import {
-    DarkMode as DarkModeIcon,
-    Fullscreen as FullscreenIcon,
-    LightMode as LightModeIcon,
-    Menu as MenuIcon,
-    Notifications as NotificationsIcon,
-    Search as SearchIcon,
-} from '@mui/icons-material';
-import {
-    alpha,
-    AppBar,
-    Badge,
-    Box,
-    CircularProgress,
-    FormControl,
-    IconButton,
-    InputBase,
-    InputLabel,
-    Menu,
-    MenuItem,
-    Select,
-    Toolbar,
-    Tooltip,
-    Typography,
-} from '@mui/material';
+import { useDepartmentStore } from '@/stores/departmentStore';
+import { useThemeStore, type ThemeColor, type ReceiptTemplate } from '@/stores/themeStore';
+import type { Enterprise } from '@/types';
+import { DarkModeOutlined, Fullscreen, LightModeOutlined, Menu, Search, ApartmentOutlined } from '@mui/icons-material';
+import { AppBar, Autocomplete, Box, CircularProgress, FormControl, IconButton, InputLabel, MenuItem, Select, TextField, Toolbar, Tooltip, Typography } from '@mui/material';
 import { useRouter } from 'next/navigation';
-import { memo, useEffect, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 
-interface HeaderProps {
-  title: string;
-  subtitle?: string;
-}
+interface HeaderDepartment { id: string; name: string; activity: string }
+interface HeaderProps { title: string; subtitle?: string }
 
 export default memo(function Header({ title, subtitle }: HeaderProps) {
-  const { mode, toggleTheme } = useThemeStore();
-  const setCompany = useThemeStore(state => state.setCompany);
-  const setAccentColor = useThemeStore(state => state.setAccentColor);
-  const setReceiptTemplate = useThemeStore(state => state.setReceiptTemplate);
-  const setReceiptAccentColor = useThemeStore(state => state.setReceiptAccentColor);
+  const { mode, toggleTheme, setCompany, setAccentColor, setReceiptTemplate, setReceiptAccentColor } = useThemeStore();
   const { user, enterprises, setEnterprises, selectedUserId, setSelectedUserId, dataLoadingCount, lastDataError } = useAuthStore();
-  const isLoading = dataLoadingCount > 0;
+  const { selectedDepartmentId, setSelectedDepartmentId } = useDepartmentStore();
+  const [departments, setDepartments] = useState<HeaderDepartment[]>([]);
   const router = useRouter();
-  const [menuAnchorEl, setMenuAnchorEl] = useState<null | HTMLElement>(null);
-  const isMenuOpen = Boolean(menuAnchorEl);
 
-  const handleOpenMenu = (event: React.MouseEvent<HTMLElement>) => {
-    setMenuAnchorEl(event.currentTarget);
-  };
-
-  const handleCloseMenu = () => {
-    setMenuAnchorEl(null);
-  };
-
-  const handleNavigate = (path: string) => {
-    handleCloseMenu();
-    router.push(path);
-  };
-
-  const handleFullscreen = () => {
-    if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen();
-    } else {
-      document.exitFullscreen();
-    }
-  };
+  useEffect(() => {
+    if (!selectedUserId) return;
+    const controller = new AbortController();
+    fetch(`/api/order-form?userId=${encodeURIComponent(selectedUserId)}`, { signal: controller.signal })
+      .then((response) => response.ok ? response.json() : { departments: [] })
+      .then((data) => setDepartments(data.departments || []))
+      .catch(() => {});
+    return () => controller.abort();
+  }, [selectedUserId]);
 
   useEffect(() => {
     if (!user) return;
-    const fetchEnterprises = async () => {
-      try {
-        const res = await fetch(`/api/enterprises?ownerId=${user.id}`);
-        if (res.ok) {
-          const data = await res.json();
-          const fetchedEnterprises = data.enterprises || [];
-          setEnterprises(fetchedEnterprises);
-          
-          let targetUserId = selectedUserId;
-          if (fetchedEnterprises.length > 0 && (!selectedUserId || !fetchedEnterprises.find((e: any) => e.id === selectedUserId))) {
-             targetUserId = fetchedEnterprises[0].id;
-             if (targetUserId) setSelectedUserId(targetUserId);
-          }
+    const controller = new AbortController();
+    fetch(`/api/enterprises?ownerId=${encodeURIComponent(user.id)}`, { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) return;
+        const data = await response.json();
+        const fetched: Enterprise[] = data.enterprises || [];
+        setEnterprises(fetched);
+        const active = fetched.find((enterprise) => enterprise.id === selectedUserId) || fetched[0];
+        if (!active) return;
+        if (active.id !== selectedUserId) setSelectedUserId(active.id);
+        setCompany({ name: active.name, subtitle: active.description || '', logoUrl: active.logoUrl || null });
+        if (active.themeColor) setAccentColor(active.themeColor as ThemeColor);
+        if (active.receiptTemplate) setReceiptTemplate(active.receiptTemplate as ReceiptTemplate);
+        if (active.receiptAccentColor) setReceiptAccentColor(active.receiptAccentColor);
+      })
+      .catch((error) => { if (error.name !== 'AbortError') console.error('Chargement des entreprises impossible', error); });
+    return () => controller.abort();
+  }, [user, selectedUserId, setEnterprises, setSelectedUserId, setCompany, setAccentColor, setReceiptTemplate, setReceiptAccentColor]);
 
-          // Sync theme store with the active enterprise
-          if (targetUserId) {
-            const activeEnt = fetchedEnterprises.find((e: any) => e.id === targetUserId);
-            if (activeEnt) {
-              setCompany({ name: activeEnt.name, subtitle: activeEnt.description || '', logoUrl: activeEnt.logoUrl || null });
-              if (activeEnt.themeColor) setAccentColor(activeEnt.themeColor as any);
-              if (activeEnt.receiptTemplate) setReceiptTemplate(activeEnt.receiptTemplate as any);
-              if (activeEnt.receiptAccentColor) setReceiptAccentColor(activeEnt.receiptAccentColor);
-            }
-          }
-        }
-      } catch (err) {
-        console.error('Failed to fetch enterprises', err);
-      }
-    };
-    fetchEnterprises();
-  }, [user, setEnterprises, setSelectedUserId]);
+  const searchOptions = useMemo(() => [
+    ...flattenMenuItems(menuSections),
+    ...departments.map((department) => ({ title: `${department.name} — ${department.activity}`, path: `/departements/${department.id}` })),
+  ], [departments]);
+
+  const handleFullscreen = async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch (error) {
+      console.warn('Plein écran indisponible', error);
+    }
+  };
 
   return (
-    <AppBar
-      position="sticky"
-      elevation={0}
-      sx={{
-        bgcolor: 'background.default',
-        borderBottom: '1px solid',
-        borderColor: 'divider',
-        color: 'text.primary',
-      }}
-    >
-      <Toolbar sx={{ px: { xs: 2, md: 3 }, gap: 2 }}>
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flex: 1 }}>
-          <Tooltip title="Menu principal">
-            <IconButton size="small" onClick={handleOpenMenu}>
-              <MenuIcon fontSize="small" />
-            </IconButton>
-          </Tooltip>
-          <Menu
-            anchorEl={menuAnchorEl}
-            open={isMenuOpen}
-            onClose={handleCloseMenu}
-            anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
-            transformOrigin={{ vertical: 'top', horizontal: 'left' }}
-          >
-            {menuSections.map((section) => {
-              const sectionItems = [
-                ...(section.path ? [{ title: section.title, path: section.path }] : []),
-                ...flattenMenuItems(section.children || []),
-              ];
-
-              return (
-                <Box key={section.title} sx={{ py: 0.5 }}>
-                  <MenuItem disabled sx={{ fontWeight: 700, opacity: 1 }}>
-                    {section.title}
-                  </MenuItem>
-                  {sectionItems.map((item) => (
-                    <MenuItem key={item.path} onClick={() => handleNavigate(item.path || '/') } sx={{ pl: 3 }}>
-                      {item.title}
-                    </MenuItem>
-                  ))}
-                </Box>
-              );
-            })}
-          </Menu>
-          <Typography variant="h5" fontWeight={700}>
-            {title}
-          </Typography>
-          {subtitle && (
-            <Typography variant="body2" color="text.secondary">
-              {subtitle}
-            </Typography>
-          )}
+    <AppBar className="workspace-header" position="sticky" elevation={0} sx={{ bgcolor: 'background.default', color: 'text.primary', boxShadow: 'none' }}>
+      <Toolbar sx={{ px: { xs: 2, md: 3.5 }, py: 2, gap: 1.5, flexWrap: 'wrap', minHeight: 88 }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flex: '1 1 220px', minWidth: 0 }}>
+          <IconButton aria-label="Ouvrir la navigation" onClick={() => window.dispatchEvent(new Event('altenia:toggle-navigation'))} sx={{ display: { xs: 'inline-flex', lg: 'none' } }}><Menu /></IconButton>
+          <Box sx={{ minWidth: 0 }}>
+            <Typography component="h1" variant="h5" sx={{ lineHeight: 1.35 }}>{title}</Typography>
+            {subtitle && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: .4 }}>{subtitle}</Typography>}
+          </Box>
         </Box>
-
-        {/* Search */}
-        <Box
-          sx={{
-            display: 'flex',
-            alignItems: 'center',
-            bgcolor: (theme) => alpha(theme.palette.text.primary, 0.04),
-            borderRadius: 2.5,
-            px: 2,
-            py: 0.5,
-            minWidth: 220,
-            border: '1px solid',
-            borderColor: 'divider',
-          }}
-        >
-          <SearchIcon sx={{ color: 'text.secondary', mr: 1, fontSize: 20 }} />
-          <InputBase
-            placeholder="Rechercher..."
-            sx={{ fontSize: '0.875rem', flex: 1 }}
-          />
-        </Box>
-
-        <FormControl size="small" sx={{ minWidth: 180 }}>
-          <InputLabel>Entreprise</InputLabel>
-          <Select
-            label="Entreprise"
-            value={selectedUserId || ''}
-            onChange={(e) => {
-              const val = String(e.target.value);
-              if (val === 'NEW') {
-                router.push('/enterprises/new');
-              } else {
-                const ent = enterprises.find(ent => ent.id === val);
-                if (ent) {
-                  setCompany({ name: ent.name, subtitle: ent.description || '', logoUrl: ent.logoUrl || null });
-                  if (ent.themeColor) {
-                    setAccentColor(ent.themeColor as any);
-                  }
-                  if (ent.receiptTemplate) {
-                    setReceiptTemplate(ent.receiptTemplate as any);
-                  }
-                  if (ent.receiptAccentColor) {
-                    setReceiptAccentColor(ent.receiptAccentColor);
-                  }
+        <Autocomplete
+          options={searchOptions}
+          getOptionLabel={(option) => option.title}
+          value={null}
+          onChange={(_, option) => { if (option?.path) router.push(option.path); }}
+          noOptionsText="Aucune page trouvée"
+          size="small"
+          sx={{ width: 190, display: { xs: 'none', xl: 'block' } }}
+          renderInput={(params) => <TextField {...params} placeholder="Aller à une page…" slotProps={{ input: { ...params.InputProps, startAdornment: <Search sx={{ fontSize: 18, color: 'text.secondary', mr: .5 }} /> }, htmlInput: { ...params.inputProps, 'aria-label': 'Rechercher une page' } }} />}
+        />
+        <Box sx={{ display: 'flex', gap: 1.25, alignItems: 'center', flexWrap: 'wrap' }}>
+          <FormControl size="small" sx={{ width: { xs: 140, sm: 160 } }}>
+            <InputLabel id="workspace-enterprise-label">Entreprise</InputLabel>
+            <Select
+              labelId="workspace-enterprise-label"
+              label="Entreprise"
+              value={enterprises.some((enterprise) => enterprise.id === selectedUserId) ? selectedUserId : ''}
+              onChange={(event) => {
+                const value = String(event.target.value);
+                if (value === 'NEW') { router.push('/enterprises/new'); return; }
+                const enterprise = enterprises.find((entry) => entry.id === value);
+                if (enterprise) {
+                  setCompany({ name: enterprise.name, subtitle: enterprise.description || '', logoUrl: enterprise.logoUrl || null });
+                  if (enterprise.themeColor) setAccentColor(enterprise.themeColor as ThemeColor);
+                  if (enterprise.receiptTemplate) setReceiptTemplate(enterprise.receiptTemplate as ReceiptTemplate);
+                  if (enterprise.receiptAccentColor) setReceiptAccentColor(enterprise.receiptAccentColor);
                 }
-                setSelectedUserId(val);
+                setSelectedUserId(value);
+                setSelectedDepartmentId('all');
                 window.location.reload();
-              }
-            }}
-          >
-            {enterprises.map((e) => (
-              <MenuItem key={e.id} value={e.id}>{e.name}</MenuItem>
-            ))}
-            <MenuItem value="NEW" sx={{ fontWeight: 'bold', color: 'primary.main' }}>
-              + Nouvelle entreprise
-            </MenuItem>
-          </Select>
-        </FormControl>
-
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-          {isLoading && (
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.5, py: 0.5, borderRadius: 2, bgcolor: 'action.hover', border: '1px solid', borderColor: 'divider' }}>
-              <CircularProgress size={14} />
-              <Typography variant="caption" fontWeight={600}>
-                Chargement...
-              </Typography>
-            </Box>
-          )}
-          {lastDataError && (
-            <Tooltip title={lastDataError}>
-              <Box sx={{ display: 'flex', alignItems: 'center', px: 1.5, py: 0.5, borderRadius: 2, bgcolor: 'error.light', color: 'error.contrastText' }}>
-                <Typography variant="caption" fontWeight={600} noWrap sx={{ maxWidth: 200 }}>
-                  Erreur données
-                </Typography>
-              </Box>
-            </Tooltip>
-          )}
+              }}
+            >
+              {enterprises.map((enterprise) => <MenuItem key={enterprise.id} value={enterprise.id}>{enterprise.name}</MenuItem>)}
+              <MenuItem value="NEW" sx={{ color: 'primary.main', fontWeight: 700 }}>+ Nouvelle entreprise</MenuItem>
+            </Select>
+          </FormControl>
+          {departments.length > 0 && <FormControl size="small" sx={{ width: { xs: 155, sm: 185 } }}>
+            <InputLabel id="workspace-department-label">Département</InputLabel>
+            <Select labelId="workspace-department-label" label="Département" value={selectedDepartmentId || 'all'} onChange={(event) => setSelectedDepartmentId(String(event.target.value))} startAdornment={<ApartmentOutlined sx={{ fontSize: 17, mr: .5, color: 'text.secondary' }} />}>
+              <MenuItem value="all">Tous les départements</MenuItem>
+              {departments.map((department) => <MenuItem key={department.id} value={department.id}>{department.activity ? `${department.name} — ${department.activity}` : department.name}</MenuItem>)}
+            </Select>
+          </FormControl>}
+          <Tooltip title={mode === 'light' ? 'Mode sombre' : 'Mode clair'}><IconButton aria-label={mode === 'light' ? 'Mode sombre' : 'Mode clair'} size="small" onClick={toggleTheme}>{mode === 'light' ? <DarkModeOutlined sx={{ fontSize: 19 }} /> : <LightModeOutlined sx={{ fontSize: 19 }} />}</IconButton></Tooltip>
+          <Tooltip title="Plein écran"><IconButton aria-label="Plein écran" size="small" onClick={handleFullscreen}><Fullscreen sx={{ fontSize: 21 }} /></IconButton></Tooltip>
         </Box>
-
-        {/* Actions */}
-        <Box sx={{ display: 'flex', gap: 0.5 }}>
-          <Tooltip title="Notifications">
-            <IconButton size="small">
-              <Badge badgeContent={0} color="error">
-                <NotificationsIcon fontSize="small" />
-              </Badge>
-            </IconButton>
-          </Tooltip>
-
-          <Tooltip title={mode === 'light' ? 'Mode sombre' : 'Mode clair'}>
-            <IconButton size="small" onClick={toggleTheme}>
-              {mode === 'light' ? <DarkModeIcon fontSize="small" /> : <LightModeIcon fontSize="small" />}
-            </IconButton>
-          </Tooltip>
-
-          <Tooltip title="Plein écran">
-            <IconButton size="small" onClick={handleFullscreen}>
-              <FullscreenIcon fontSize="small" />
-            </IconButton>
-          </Tooltip>
-        </Box>
+        {dataLoadingCount > 0 && <CircularProgress aria-label="Chargement des données" size={16} />}
+        {lastDataError && <Tooltip title={lastDataError}><Typography role="status" variant="caption" color="error.main">Erreur données</Typography></Tooltip>}
       </Toolbar>
     </AppBar>
   );

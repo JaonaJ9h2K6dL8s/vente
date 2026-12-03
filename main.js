@@ -72,7 +72,14 @@ function getDb() {
     try {
       if (!DatabaseDriver) {
         if (isDev) {
-          DatabaseDriver = require('better-sqlite3');
+          try {
+            DatabaseDriver = require('better-sqlite3');
+          } catch (devErr) {
+            // Fallback: copy compiled for Electron ABI (kept in native/)
+            const electronAbiPath = path.join(__dirname, 'native', 'better-sqlite3-electron');
+            console.warn('better-sqlite3 (Node ABI) failed to load in Electron, using Electron ABI copy:', devErr.message);
+            DatabaseDriver = require(electronAbiPath);
+          }
         } else {
           const standaloneBetterSqlitePath = path.join(process.resourcesPath, 'app', 'build', 'standalone', 'node_modules', 'better-sqlite3');
           DatabaseDriver = require(standaloneBetterSqlitePath);
@@ -257,7 +264,7 @@ function getResourcePath(...segments) {
 function findAvailablePort(startPort) {
   return new Promise((resolve) => {
     const server = net.createServer();
-    server.listen(startPort, () => {
+    server.listen(startPort, '127.0.0.1', () => {
       const port = server.address().port;
       server.close(() => resolve(port));
     });
@@ -347,6 +354,19 @@ async function startNextServer() {
   if (nextProcess && !nextProcess.killed) {
     throw new Error('Le serveur Next.js est déjà en cours d’exécution');
   }
+
+  // En dev, le serveur Next.js est déjà lancé par le script npm (concurrently).
+  // On s'y connecte directement au lieu d'en démarrer un second.
+  if (isDev) {
+    try {
+      await waitForServer(PORT, 10);
+      nextPort = PORT;
+      return PORT;
+    } catch {
+      // Pas de serveur dev détecté sur PORT -> on démarre nous-mêmes plus bas
+    }
+  }
+
   const port = await findAvailablePort(PORT);
 
   return new Promise((resolve, reject) => {
@@ -363,9 +383,9 @@ async function startNextServer() {
 
     if (isDev) {
       const nodeBinary = process.env.NODE_BINARY || 'node';
-      const nextCli = path.join(__dirname, '..', 'node_modules', 'next', 'dist', 'bin', 'next');
+      const nextCli = path.join(__dirname, 'node_modules', 'next', 'dist', 'bin', 'next');
       nextProcess = spawn(nodeBinary, [nextCli, 'start', '-p', String(port)], {
-        cwd: path.join(__dirname, '..'),
+        cwd: __dirname,
         env,
         stdio: 'pipe',
         shell: false,
@@ -472,7 +492,7 @@ function createWindow(port) {
     height: 900,
     minWidth: 1024,
     minHeight: 700,
-    title: 'Vente en Ligne - Gestion des Ventes',
+    title: 'ALTENIA TECHNOLOGIE - Gestion des Ventes',
     icon: path.join(__dirname, 'electron', 'icon.ico'),
     webPreferences: {
       nodeIntegration: false,
@@ -516,7 +536,7 @@ function createWindow(port) {
           dialog.showMessageBox(mainWindow, {
             type: 'info',
             title: 'À propos',
-            message: 'Vente en Ligne',
+            message: 'ALTENIA TECHNOLOGIE',
             detail: 'Application de gestion des ventes en ligne\nVersion 1.0.0\n\n© 2026 - Tous droits réservés',
           });
         }},

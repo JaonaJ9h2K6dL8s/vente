@@ -4,12 +4,12 @@ import { v4 as uuidv4 } from 'uuid';
 
 export async function GET(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const { searchParams } = new URL(request.url);
     const userId = searchParams.get('userId') || '';
     if (!userId) return NextResponse.json({ error: 'Utilisateur requis' }, { status: 400 });
 
-    const rows = db.prepare(
+    const rows = await db.prepare(
       `
       WITH out_qty AS (
         SELECT productId, variantId, MIN(createdAt) as firstOut, SUM(quantity) as total
@@ -56,7 +56,7 @@ export async function GET(request: NextRequest) {
 
 export async function PUT(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const body = await request.json();
     const userId = body.userId || '';
     const variantId = body.variantId || '';
@@ -66,7 +66,7 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: 'Données invalides' }, { status: 400 });
     }
 
-    const variant = db.prepare(
+    const variant = await db.prepare(
       `SELECT pv.id
        FROM product_variants pv
        JOIN products p ON p.id = pv.productId
@@ -77,7 +77,7 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: 'Variante introuvable' }, { status: 404 });
     }
 
-    db.prepare('UPDATE product_variants SET price = ? WHERE id = ?').run(price, variantId);
+    await db.prepare('UPDATE product_variants SET price = ? WHERE id = ?').run(price, variantId);
 
     return NextResponse.json({ success: true, price });
   } catch (error) {
@@ -88,7 +88,7 @@ export async function PUT(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const db = getDb();
+    const db = await getDb();
     const body = await request.json();
     const userId = body.userId || '';
     const username = body.username || 'system';
@@ -97,7 +97,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Utilisateur requis' }, { status: 400 });
     }
 
-    const variants = db.prepare(
+    const variants = await db.prepare(
       `
       SELECT
         pv.id as variantId,
@@ -123,7 +123,7 @@ export async function POST(request: NextRequest) {
       unit?: string;
     }>;
 
-    const outRows = db.prepare(
+    const outRows = await db.prepare(
       `
       SELECT variantId, SUM(quantity) as total
       FROM stock_movements
@@ -142,13 +142,13 @@ export async function POST(request: NextRequest) {
     let movedVariants = 0;
     let movedTotal = 0;
 
-    const transaction = db.transaction(() => {
-      variants.forEach((variant) => {
+    const transaction = db.transaction(async () => {
+      for (const variant of variants) {
         const stock = Number(variant.stock || 0);
         const alreadyOut = outMap.get(variant.variantId) || 0;
         const toMove = stock - alreadyOut;
         if (toMove <= 0) return;
-        insert.run(
+        await insert.run(
           uuidv4(),
           userId,
           variant.productId,
@@ -164,10 +164,10 @@ export async function POST(request: NextRequest) {
         );
         movedVariants += 1;
         movedTotal += toMove;
-      });
+      }
     });
 
-    transaction();
+    await transaction();
 
     return NextResponse.json({ success: true, movedVariants, movedTotal });
   } catch (error) {

@@ -16,7 +16,6 @@ import {
     Edit,
     EventBusy,
     FilterList,
-    HourglassEmpty,
     Image as ImageIcon,
     LocalShipping,
     PictureAsPdf,
@@ -73,6 +72,14 @@ interface OrderItemForm {
   variantId: string;
   quantity: number;
   code?: string;
+  invoiceId?: string;
+}
+
+interface PurchaseInvoiceOption {
+  id: string;
+  invoiceNumber: string;
+  invoiceDate: string;
+  items: Array<{ variantId: string }>;
 }
 
 interface OrderStats {
@@ -98,9 +105,10 @@ interface DeliveryLocationItem {
   deliveryPerson: string;
 }
 
-const STATUS_STEPS: OrderStatus[] = ['pending', 'confirmed', 'shipping', 'delivered', 'paid'];
+const STATUS_STEPS: OrderStatus[] = ['pending_unpaid', 'confirmed', 'shipping', 'delivered', 'paid'];
 const STATUS_LABELS: Record<string, string> = {
   pending: 'En attente',
+  pending_unpaid: 'En attente non payer',
   confirmed: 'Confirmée',
   shipping: 'En cours de livraison',
   delivered: 'Livrée',
@@ -139,7 +147,7 @@ interface OrderRowProps {
 
 const OrderRow = memo(function OrderRow({ row, onView, onPrint, onExport, onExportImage, onDelete, onQuickConfirm, onQuickDeliverToday }: OrderRowProps) {
   const { order, isOverdue, isToday, deliveryLabel, createdDate, createdTime, itemsPreview, extraItemsCount } = row;
-  const canConfirm = order.status === 'pending';
+  const canConfirm = order.status === 'pending' || order.status === 'pending_unpaid';
   const canDeliverToday = order.status !== 'delivered' && order.status !== 'cancelled';
   return (
     <TableRow key={order.id} hover sx={{ cursor: 'pointer', ...(isOverdue ? { bgcolor: 'error.50' } : {}) }} onClick={() => onView(order)}>
@@ -375,8 +383,9 @@ export default function OrdersPage() {
   const [products, setProducts] = useState<Product[]>([]);
   const [selectedClient, setSelectedClient] = useState<Client | null>(null);
   const [orderItems, setOrderItems] = useState<OrderItemForm[]>([{ productId: '', variantId: '', quantity: 1 }]);
+  const [purchaseInvoices, setPurchaseInvoices] = useState<PurchaseInvoiceOption[]>([]);
   const [orderNotes, setOrderNotes] = useState('');
-  const [orderStatus, setOrderStatus] = useState<OrderStatus>('pending');
+  const [orderStatus, setOrderStatus] = useState<OrderStatus>('pending_unpaid');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | ''>('');
   const [deliveryPerson, setDeliveryPerson] = useState('');
   const [shippingAddress, setShippingAddress] = useState('');
@@ -387,7 +396,7 @@ export default function OrdersPage() {
   // View/Edit state
   const [viewOrder, setViewOrder] = useState<Order | null>(null);
   const [viewOpen, setViewOpen] = useState(false);
-  const [editStatus, setEditStatus] = useState<OrderStatus>('pending');
+  const [editStatus, setEditStatus] = useState<OrderStatus>('pending_unpaid');
   const [editPaymentMethod, setEditPaymentMethod] = useState<PaymentMethod | null>(null);
   const [editPaymentReference, setEditPaymentReference] = useState('');
   const [editDeliveryPerson, setEditDeliveryPerson] = useState('');
@@ -540,21 +549,34 @@ export default function OrdersPage() {
     try {
       if (!selectedUserId) return;
       startDataLoading();
-      const [clientsRes, productsRes, deliveryLocationsRes] = await Promise.all([
+      const [clientsRes, productsRes, deliveryLocationsRes, invoicesRes] = await Promise.all([
         fetch(`/api/clients?limit=1000&userId=${selectedUserId}`),
         fetch(`/api/products?limit=1000&userId=${selectedUserId}`),
         fetch(`/api/settings?type=deliveryLocations&userId=${selectedUserId}`),
+        fetch(`/api/purchase-invoices?userId=${selectedUserId}`),
       ]);
       const clientsData = await clientsRes.json();
       const productsData = await productsRes.json();
       const deliveryLocationsData = await deliveryLocationsRes.json();
+      const invoicesData = await invoicesRes.json().catch(() => ({}));
       if (!clientsRes.ok || !productsRes.ok || !deliveryLocationsRes.ok) {
         throw new Error(clientsData?.error || productsData?.error || deliveryLocationsData?.error || 'Erreur serveur');
       }
       setClients(Array.isArray(clientsData.clients) ? clientsData.clients : []);
-      const productList = Array.isArray(productsData.products) ? productsData.products : [];
+      const productList = (Array.isArray(productsData.products) ? productsData.products : [])
+        .filter((product: Product) => product.category?.trim().toLowerCase() !== 'print dtf');
       setProducts(productList);
       setDeliveryLocations(Array.isArray(deliveryLocationsData.locations) ? deliveryLocationsData.locations : []);
+      setPurchaseInvoices(
+        Array.isArray(invoicesData?.invoices)
+          ? invoicesData.invoices.map((inv: any) => ({
+              id: inv.id,
+              invoiceNumber: inv.invoiceNumber || '',
+              invoiceDate: inv.invoiceDate || '',
+              items: Array.isArray(inv.items) ? inv.items.map((it: any) => ({ variantId: it.variantId })) : [],
+            }))
+          : []
+      );
       const availableMap: Record<string, number> = {};
       const variantIds: string[] = [];
       productList.forEach((product: Product) => {
@@ -580,7 +602,7 @@ export default function OrdersPage() {
     setSelectedClient(null);
     setOrderItems([{ productId: '', variantId: '', quantity: 1 }]);
     setOrderNotes('');
-    setOrderStatus('pending');
+    setOrderStatus('pending_unpaid');
     setPaymentMethod('');
     setDeliveryPerson('');
     setShippingAddress('');
@@ -596,6 +618,17 @@ export default function OrdersPage() {
     );
     return match?.deliveryPerson || '';
   }, [deliveryLocations]);
+
+  // Factures contenant une variante donnée (traçabilité produit → facture d'achat)
+  const invoicesForVariant = useCallback((variantId: string) => {
+    if (!variantId) return [];
+    return purchaseInvoices.filter((inv) => inv.items.some((it) => it.variantId === variantId));
+  }, [purchaseInvoices]);
+
+  const invoiceOptionLabel = (inv: PurchaseInvoiceOption) => {
+    const date = inv.invoiceDate ? inv.invoiceDate.slice(0, 16).replace('T', ' ') : '';
+    return `${inv.invoiceNumber || '(sans code)'}${date ? ` — ajoutée le ${date}` : ''}`;
+  };
 
   useEffect(() => {
     if (!createOpen && !viewOpen) {
@@ -728,7 +761,8 @@ export default function OrdersPage() {
           productId: item.productId,
           variantId: item.variantId,
           quantity: item.quantity,
-          code: code
+          code: code,
+          invoiceId: (item as unknown as { invoiceId?: string }).invoiceId || '',
         };
       }));
     } else {
@@ -1349,6 +1383,7 @@ export default function OrdersPage() {
 
   const getStatusStepIndex = (status: OrderStatus) => {
     if (status === 'cancelled') return -1;
+    if (status === 'pending' || status === 'pending_unpaid') return 0;
     return STATUS_STEPS.indexOf(status);
   };
 
@@ -1395,16 +1430,6 @@ export default function OrdersPage() {
                 color="#1976D2"
                 bgColor="#E3F2FD"
                 subtitle={dateFrom || dateTo ? 'Filtré par date' : 'Total global'}
-              />
-            </Grid>
-            <Grid size={{ xs: 12, sm: 6, md: 2.4 }}>
-              <StatCard
-                title="En attente"
-                value={stats?.pendingOrders || 0}
-                icon={<HourglassEmpty />}
-                color="#F59E0B"
-                bgColor="#FFFBEB"
-                subtitle={`${(stats?.pendingRevenue || 0).toLocaleString('fr-FR')} MGA`}
               />
             </Grid>
             <Grid size={{ xs: 12, sm: 6, md: 2.4 }}>
@@ -1464,7 +1489,7 @@ export default function OrdersPage() {
                 <InputLabel>Statut</InputLabel>
                 <Select value={filterStatus} label="Statut" onChange={(e) => { setFilterStatus(e.target.value); setPage(0); }}>
                   <MenuItem value="">Tous</MenuItem>
-                  <MenuItem value="pending">En attente</MenuItem>
+                  <MenuItem value="pending_unpaid">En attente non payer</MenuItem>
                 <MenuItem value="confirmed">Confirmée</MenuItem>
                 <MenuItem value="shipping">En cours de livraison</MenuItem>
                 <MenuItem value="delivered">Livrée</MenuItem>
@@ -1678,7 +1703,7 @@ export default function OrdersPage() {
                 <FormControl fullWidth>
                   <InputLabel>Statut initial</InputLabel>
                   <Select value={orderStatus} label="Statut initial" onChange={(e) => setOrderStatus(e.target.value as OrderStatus)}>
-                    <MenuItem value="pending">En attente</MenuItem>
+                      <MenuItem value="pending_unpaid">En attente non payer</MenuItem>
                     <MenuItem value="confirmed">Confirmée</MenuItem>
                   </Select>
                 </FormControl>
@@ -1745,7 +1770,7 @@ export default function OrdersPage() {
                             const nextVariantId = e.target.value;
                             const nextProductId = variantProductMap[nextVariantId] || '';
                             const updated = [...orderItems];
-                            updated[index] = { ...updated[index], productId: nextProductId, variantId: nextVariantId, code: '' };
+                            updated[index] = { ...updated[index], productId: nextProductId, variantId: nextVariantId, code: '', invoiceId: '' };
                             setOrderItems(updated);
                           }}
                           MenuProps={{ PaperProps: { style: { maxHeight: 420 } } }}>
@@ -1766,6 +1791,22 @@ export default function OrdersPage() {
                           ])}
                         </Select>
                       </FormControl>
+                      {item.variantId && invoicesForVariant(item.variantId).length > 0 && (
+                        <FormControl size="small" sx={{ flex: 3 }}>
+                          <InputLabel>Facture (source)</InputLabel>
+                          <Select
+                            value={item.invoiceId || ''}
+                            label="Facture (source)"
+                            onChange={(e) => updateOrderItem(index, 'invoiceId', e.target.value)}
+                            MenuProps={{ PaperProps: { style: { maxHeight: 420 } } }}
+                          >
+                            <MenuItem value="">— Aucune —</MenuItem>
+                            {invoicesForVariant(item.variantId).map((inv) => (
+                              <MenuItem key={inv.id} value={inv.id}>{invoiceOptionLabel(inv)}</MenuItem>
+                            ))}
+                          </Select>
+                        </FormControl>
+                      )}
                       {variant && variant.sku && (
                         <FormControl size="small" sx={{ flex: 2 }}>
                           <InputLabel>Code</InputLabel>
@@ -1935,7 +1976,8 @@ export default function OrdersPage() {
                         <FormControl fullWidth size="small">
                           <InputLabel>Statut</InputLabel>
                           <Select value={editStatus} label="Statut" onChange={(e) => setEditStatus(e.target.value as OrderStatus)}>
-                            <MenuItem value="pending">En attente</MenuItem>
+                            {editStatus === 'pending' && <MenuItem value="pending" disabled>En attente (ancienne commande)</MenuItem>}
+                            <MenuItem value="pending_unpaid">En attente non payer</MenuItem>
                             <MenuItem value="confirmed">Confirmée</MenuItem>
                             <MenuItem value="shipping">En cours de livraison</MenuItem>
                             <MenuItem value="delivered">Livrée</MenuItem>
@@ -2063,7 +2105,7 @@ export default function OrdersPage() {
                                 const nextVariantId = e.target.value;
                                 const nextProductId = variantProductMap[nextVariantId] || item.productId;
                                 const updated = [...editOrderItems];
-                                updated[index] = { ...updated[index], productId: nextProductId, variantId: nextVariantId, code: '' };
+                                updated[index] = { ...updated[index], productId: nextProductId, variantId: nextVariantId, code: '', invoiceId: updated[index]?.invoiceId || '' };
                                 setEditOrderItems(updated);
                               }}
                               MenuProps={{ PaperProps: { style: { maxHeight: 420 } } }}
@@ -2085,6 +2127,22 @@ export default function OrdersPage() {
                               )}
                             </Select>
                           </FormControl>
+                          {item.variantId && invoicesForVariant(item.variantId).length > 0 && (
+                            <FormControl size="small" sx={{ flex: 3 }}>
+                              <InputLabel>Facture (source)</InputLabel>
+                              <Select
+                                value={item.invoiceId || ''}
+                                label="Facture (source)"
+                                onChange={(e) => updateEditOrderItem(index, 'invoiceId', e.target.value)}
+                                MenuProps={{ PaperProps: { style: { maxHeight: 420 } } }}
+                              >
+                                <MenuItem value="">— Aucune —</MenuItem>
+                                {invoicesForVariant(item.variantId).map((inv) => (
+                                  <MenuItem key={inv.id} value={inv.id}>{invoiceOptionLabel(inv)}</MenuItem>
+                                ))}
+                              </Select>
+                            </FormControl>
+                          )}
                           {variant && variant.sku && (
                             <FormControl size="small" sx={{ flex: 2 }}>
                               <InputLabel>Code</InputLabel>
@@ -2204,10 +2262,10 @@ export default function OrdersPage() {
                       Actions rapides
                     </Typography>
                     <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1.5 }}>
-                      <Button variant="contained" onClick={() => openActionDialog('confirm')} disabled={viewOrder.status !== 'pending'}>
+                      <Button variant="contained" onClick={() => openActionDialog('confirm')} disabled={!['pending', 'pending_unpaid'].includes(viewOrder.status)}>
                         Confirmer commande
                       </Button>
-                      <Button variant="contained" onClick={() => openActionDialog('shipping')} disabled={!['confirmed', 'pending'].includes(viewOrder.status)}>
+                      <Button variant="contained" onClick={() => openActionDialog('shipping')} disabled={!['confirmed', 'pending', 'pending_unpaid'].includes(viewOrder.status)}>
                         En cours de livraison
                       </Button>
                       <Button variant="contained" color="success" onClick={() => openActionDialog('deliver')} disabled={!['shipping', 'confirmed'].includes(viewOrder.status)}>

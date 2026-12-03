@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const outputDir = path.join(__dirname, '..', 'dist-electron-v25');
+const outputDir = path.join(__dirname, '..', 'dist-electron-V2');
 const releaseDir = path.join(outputDir, 'release');
 const installerDir = path.join(releaseDir, 'installateur');
 const portableDir = path.join(releaseDir, 'portable');

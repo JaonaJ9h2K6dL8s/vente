@@ -6,8 +6,8 @@ import { v4 as uuidv4 } from 'uuid';
 export async function POST(request: NextRequest) {
   try {
     const { username, password } = await request.json();
-    const db = getDb();
-    const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username) as {
+    const db = await getDb();
+    const user = await db.prepare('SELECT * FROM users WHERE username = ?').get(username) as {
       id: string; username: string; password: string; role: string; createdAt: string;
     } | undefined;
 
@@ -21,7 +21,7 @@ export async function POST(request: NextRequest) {
     }
 
     try {
-      db.prepare(
+      await db.prepare(
         'INSERT INTO activity_logs (id, userId, username, action, entity, entityId, details) VALUES (?, ?, ?, ?, ?, ?, ?)'
       ).run(uuidv4(), user.id, user.username, 'login', 'auth', user.id, 'Connexion réussie');
     } catch (logError) {
@@ -40,7 +40,7 @@ export async function POST(request: NextRequest) {
 export async function PUT(request: NextRequest) {
   try {
     const { userId, currentPassword, newPassword } = await request.json();
-    const db = getDb();
+    const db = await getDb();
 
     if (!userId || !currentPassword || !newPassword) {
       return NextResponse.json({ error: 'Tous les champs sont requis' }, { status: 400 });
@@ -50,7 +50,7 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: 'Le mot de passe doit contenir au moins 6 caractères' }, { status: 400 });
     }
 
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as {
+    const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as {
       id: string; username: string; password: string; role: string;
     } | undefined;
 
@@ -64,10 +64,10 @@ export async function PUT(request: NextRequest) {
     }
 
     const hashedPassword = bcrypt.hashSync(newPassword, 10);
-    db.prepare('UPDATE users SET password = ? WHERE id = ?').run(hashedPassword, userId);
+    await db.prepare('UPDATE users SET password = ? WHERE id = ?').run(hashedPassword, userId);
 
     try {
-      db.prepare(
+      await db.prepare(
         'INSERT INTO activity_logs (id, userId, username, action, entity, entityId, details) VALUES (?, ?, ?, ?, ?, ?, ?)'
       ).run(uuidv4(), user.id, user.username, 'update', 'auth', user.id, 'Mot de passe modifié');
     } catch (logError) {

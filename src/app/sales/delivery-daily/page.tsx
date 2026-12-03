@@ -18,6 +18,7 @@ import {
   Button,
   Card,
   CardContent,
+  Chip,
   CircularProgress,
   Dialog,
   DialogActions,
@@ -89,6 +90,7 @@ export default function DeliveryDailyStatsPage() {
   const [dateFrom, setDateFrom] = useState(getToday);
   const [dateTo, setDateTo] = useState(getToday);
   const [deliveryPersonFilter, setDeliveryPersonFilter] = useState('');
+  const [paymentMethodFilter, setPaymentMethodFilter] = useState('');
   const [realizedStatusFilter, setRealizedStatusFilter] = useState<'delivered' | 'confirmed'>('delivered');
   const [clientSearch, setClientSearch] = useState('');
   const [exportAnchorEl, setExportAnchorEl] = useState<null | HTMLElement>(null);
@@ -161,6 +163,9 @@ export default function DeliveryDailyStatsPage() {
       if (deliveryPersonFilter) {
         url += `&deliveryPerson=${encodeURIComponent(deliveryPersonFilter)}`;
       }
+      if (paymentMethodFilter) {
+        url += `&paymentMethod=${encodeURIComponent(paymentMethodFilter)}`;
+      }
       const res = await fetch(url);
       const data = await res.json();
 
@@ -175,7 +180,7 @@ export default function DeliveryDailyStatsPage() {
       setLoading(false);
       endDataLoading();
     }
-  }, [dateFrom, dateTo, deliveryPersonFilter, selectedUserId, enqueueSnackbar, startDataLoading, endDataLoading, setDataError, getErrorMessage]);
+  }, [dateFrom, dateTo, deliveryPersonFilter, paymentMethodFilter, selectedUserId, enqueueSnackbar, startDataLoading, endDataLoading, setDataError, getErrorMessage]);
 
   useEffect(() => {
     fetchDeliverers();
@@ -212,7 +217,7 @@ export default function DeliveryDailyStatsPage() {
     if (status === 'delivered') return 'Livrée';
     if (status === 'cancelled') return 'Annulée';
     if (status === 'paid') return 'Payée';
-    if (status === 'pending') return 'En attente';
+    if (status === 'pending') return 'En attente payer';
     if (status === 'confirmed') return 'Confirmée';
     return status;
   };
@@ -343,6 +348,28 @@ export default function DeliveryDailyStatsPage() {
       deliveredItemsRows: Array.from(itemMap.values()),
     };
   }, [confirmRows]);
+
+  // Détail agrégé par article livré (commandes Livrées / Payées de la période)
+  const deliveredArticleRows = useMemo(() => {
+    const map = new Map<string, { productName: string; variantLabel: string; quantity: number; amount: number }>();
+    orders.forEach((o) => {
+      if (o.status !== 'delivered' && o.status !== 'paid') return;
+      (o.items || []).forEach((item) => {
+        if (!item.quantity) return;
+        const key = `${item.productName}__${item.variantSize}__${item.variantColor}`;
+        const variantLabel = `${item.variantSize} ${item.variantColor}`.trim();
+        const amount = Number(item.unitPrice || 0) * item.quantity;
+        const existing = map.get(key);
+        if (existing) {
+          existing.quantity += item.quantity;
+          existing.amount += amount;
+        } else {
+          map.set(key, { productName: item.productName, variantLabel, quantity: item.quantity, amount });
+        }
+      });
+    });
+    return Array.from(map.values()).sort((a, b) => b.quantity - a.quantity);
+  }, [orders]);
 
   const filteredOrders = useMemo(() => {
     const q = clientSearch.trim().toLowerCase();
@@ -620,6 +647,86 @@ export default function DeliveryDailyStatsPage() {
     }
   };
 
+  const handleExportDataZip = async () => {
+    if (filteredOrders.length === 0) {
+      enqueueSnackbar('Aucune transaction à exporter', { variant: 'warning' });
+      return;
+    }
+    setIsExportingZip(true);
+    try {
+      const report = {
+        format: 'securiter-compte-report',
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        companyName,
+        period: { from: dateFrom, to: dateTo },
+        deliveryPerson: deliveryPersonFilter || '',
+        summary: {
+          orderCount: filteredOrders.length,
+          totalAmount: filteredOrders.reduce((s, o) => s + (o.totalAmount || 0), 0),
+          totalItems: filteredOrders.reduce((s, o) => s + (o.items || []).reduce((a, i) => a + (i.quantity || 0), 0), 0),
+        },
+        orders: filteredOrders.map((o) => ({
+          orderNumber: o.orderNumber || o.id.slice(0, 8),
+          clientName: o.clientName,
+          clientPhone: o.clientPhone || '',
+          shippingAddress: o.shippingAddress || '',
+          deliveryDate: o.deliveryDate || '',
+          deliveryPerson: o.deliveryPerson || '',
+          status: o.status,
+          statusLabel: getStatusLabel(o.status),
+          paymentMethod: o.paymentMethod || '',
+          totalAmount: o.totalAmount || 0,
+          items: (o.items || []).map((i) => ({
+            productName: i.productName,
+            variantSize: i.variantSize || '',
+            variantColor: i.variantColor || '',
+            quantity: i.quantity || 0,
+            unitPrice: i.unitPrice || 0,
+            totalPrice: i.totalPrice || 0,
+          })),
+        })),
+      };
+
+      const zip = new JSZip();
+      zip.file('rapport.json', JSON.stringify(report, null, 2));
+
+      const csvRows: string[][] = [
+        ['N° Commande', 'Client', 'Contact', 'Date Livraison', 'Adresse Livraison', 'Statut', 'Articles', 'Montant'],
+      ];
+      report.orders.forEach((o) => {
+        csvRows.push([
+          o.orderNumber,
+          o.clientName,
+          o.clientPhone,
+          o.deliveryDate ? formatDate(o.deliveryDate) : '-',
+          o.shippingAddress || '-',
+          o.statusLabel,
+          o.items.map((i) => `${i.productName} (${i.quantity})`).join(', '),
+          String(o.totalAmount),
+        ]);
+      });
+      const csv = csvRows
+        .map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(';'))
+        .join('\r\n');
+      zip.file('rapport.csv', '\uFEFF' + csv);
+
+      const blob = await zip.generateAsync({ type: 'blob' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `rapport-donnees-${dateFrom}-${dateTo}.zip`.replace(/[/\\?%*:|"<>]/g, '-');
+      a.click();
+      URL.revokeObjectURL(url);
+      enqueueSnackbar('Export des données (.zip) généré', { variant: 'success' });
+    } catch (error) {
+      console.error('Erreur export données ZIP:', error);
+      enqueueSnackbar('Erreur lors de la génération du ZIP', { variant: 'error' });
+    } finally {
+      setIsExportingZip(false);
+    }
+  };
+
   const handleExportConfirmPdf = async () => {
     if (confirmationStats.deliveredOrders.length === 0) {
       enqueueSnackbar('Aucune livraison confirmée à exporter', { variant: 'warning' });
@@ -794,6 +901,20 @@ export default function DeliveryDailyStatsPage() {
                       ))}
                     </Select>
                   </FormControl>
+                  <FormControl size="small" sx={{ width: 200 }}>
+                    <InputLabel>Mode de paiement</InputLabel>
+                    <Select
+                      value={paymentMethodFilter}
+                      label="Mode de paiement"
+                      onChange={(e) => setPaymentMethodFilter(e.target.value)}
+                    >
+                      <MenuItem value="">Tous les modes</MenuItem>
+                      <MenuItem value="espece">Espèce</MenuItem>
+                      <MenuItem value="mvola">MVola</MenuItem>
+                      <MenuItem value="orange_money">Orange Money</MenuItem>
+                      <MenuItem value="airtel_money">Airtel Money</MenuItem>
+                    </Select>
+                  </FormControl>
                 </Box>
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
                   <FormControl size="small" sx={{ width: 220 }}>
@@ -839,6 +960,9 @@ export default function DeliveryDailyStatsPage() {
                     </MenuItem>
                     <MenuItem onClick={() => { handleCloseExportMenu(); handleExportRecapZip(); }} disabled={isExportingZip}>
                       {isExportingZip ? 'Génération ZIP...' : 'Exporter Recap en Image (.zip)'}
+                    </MenuItem>
+                    <MenuItem onClick={() => { handleCloseExportMenu(); handleExportDataZip(); }} disabled={isExportingZip}>
+                      {isExportingZip ? 'Génération ZIP...' : 'Exporter les données (.zip)'}
                     </MenuItem>
                   </Menu>
                 </Box>
@@ -1154,7 +1278,7 @@ export default function DeliveryDailyStatsPage() {
                                 onChange={(e) => handleUpdateOrderStatus(order, e.target.value as Order['status'])}
                                 disabled={updatingOrderId === order.id}
                               >
-                                <MenuItem value="pending">En attente</MenuItem>
+                                <MenuItem value="pending">En attente payer</MenuItem>
                                 <MenuItem value="confirmed">Confirmée</MenuItem>
                                 <MenuItem value="shipping">En livraison</MenuItem>
                                 <MenuItem value="delivered">Livrée</MenuItem>
@@ -1176,6 +1300,53 @@ export default function DeliveryDailyStatsPage() {
                       <TableRow>
                         <TableCell colSpan={8} align="center" sx={{ py: 4 }}>
                           <Typography color="text.secondary">Aucune commande trouvée pour cette période</Typography>
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+            </Card>
+
+            {/* Détail agrégé par article livré */}
+            <Card>
+              <Box sx={{ p: 2, borderBottom: '1px solid', borderColor: 'divider' }}>
+                <Typography variant="h6">Détail des articles livrés</Typography>
+                <Typography variant="caption" color="text.secondary">
+                  Quantités et montants agrégés par article (commandes Livrées / Payées de la période)
+                </Typography>
+              </Box>
+              <TableContainer>
+                <Table size="small">
+                  <TableHead>
+                    <TableRow>
+                      <TableCell>Produit</TableCell>
+                      <TableCell>Variante</TableCell>
+                      <TableCell align="center">Quantité livrée</TableCell>
+                      <TableCell align="right">Montant</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {deliveredArticleRows.map((row, i) => (
+                      <TableRow key={`${row.productName}-${row.variantLabel}-${i}`} hover>
+                        <TableCell>
+                          <Typography variant="body2" fontWeight={600}>{row.productName}</Typography>
+                        </TableCell>
+                        <TableCell>
+                          <Typography variant="body2" color="text.secondary">{row.variantLabel || '-'}</Typography>
+                        </TableCell>
+                        <TableCell align="center">
+                          <Chip label={row.quantity} size="small" color="success" variant="outlined" />
+                        </TableCell>
+                        <TableCell align="right">
+                          <Typography variant="body2" fontWeight={700}>{formatMoney(row.amount)}</Typography>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                    {deliveredArticleRows.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={4} align="center" sx={{ py: 4 }}>
+                          <Typography color="text.secondary">Aucun article livré pour cette période</Typography>
                         </TableCell>
                       </TableRow>
                     )}

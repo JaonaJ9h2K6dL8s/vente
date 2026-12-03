@@ -15,6 +15,7 @@ const dataDest = path.join(standalonePath, 'data');
 const buildStandalonePath = path.join(__dirname, '..', 'build', 'standalone');
 const rootNodeModulesPath = path.join(__dirname, '..', 'node_modules');
 const standaloneNodeModulesPath = path.join(standalonePath, 'node_modules');
+const getElectronSqliteBinary = require('./verify-electron-native');
 
 // Check if standalone build exists
 if (!fs.existsSync(standalonePath)) {
@@ -125,6 +126,15 @@ if (!fs.existsSync(buildNextServerPath)) {
   copyDirSync(nextServerSrc, buildNextServerPath);
 }
 
+// Nettoyage du poids mort : ces dossiers ne sont pas utilisés par server.js
+for (const junkDir of ['next_build', 'logs', 'packages']) {
+  const junkPath = path.join(buildStandalonePath, junkDir);
+  if (fs.existsSync(junkPath)) {
+    removeDirSync(junkPath);
+    console.log(`🧹 Supprimé du package: ${junkDir}`);
+  }
+}
+
 const buildStandaloneNodeModulesPath = path.join(buildStandalonePath, 'node_modules');
 if (!fs.existsSync(buildStandaloneNodeModulesPath)) {
   fs.mkdirSync(buildStandaloneNodeModulesPath, { recursive: true });
@@ -134,6 +144,12 @@ console.log('📁 Synchronisation finale des dépendances critiques dans build/s
 for (const mod of dependenciesToCopy) {
   replaceModuleSync(rootNodeModulesPath, buildStandaloneNodeModulesPath, mod);
 }
+
+const electronSqliteBinary = getElectronSqliteBinary();
+const buildSqliteBinary = path.join(buildStandaloneNodeModulesPath, 'better-sqlite3', 'build', 'Release', 'better_sqlite3.node');
+fs.mkdirSync(path.dirname(buildSqliteBinary), { recursive: true });
+fs.copyFileSync(electronSqliteBinary, buildSqliteBinary);
+console.log('✅ Module SQLite Electron copié dans le bundle standalone.');
 
 const nextManifestFiles = [
   'BUILD_ID',
@@ -146,6 +162,7 @@ const nextManifestFiles = [
   'routes-manifest.json'
 ];
 for (const manifestFile of nextManifestFiles) {
+  if (!fs.existsSync(buildNextPath)) break;
   const srcManifest = path.join(nextRootPath, manifestFile);
   const destManifest = path.join(buildNextPath, manifestFile);
   if (fs.existsSync(srcManifest)) {
